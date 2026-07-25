@@ -169,7 +169,6 @@ function Conversations() {
 
     const [isStreaming, setIsStreaming] = useState<boolean>(false);  // To show a loading spinner
 
-
     //2. send the query to to the start stream to strean the response
     useEffect(() => {
         if (query) {
@@ -180,6 +179,7 @@ function Conversations() {
         }
     }, [conversationId])
     // 3. write the logoc for the startStream function 
+
     async function startStream(query: String) {
         //3.1 get the access token and do a fetch to teh /purplexity_ask endpoint send the token as header
         // and the query and conversationId as the body to the backend

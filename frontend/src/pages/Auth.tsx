@@ -91,6 +91,10 @@ export default function Auth() {
     setLoadingProvider(provider);
     const { data, error } = await supabase.auth.signInWithOAuth({
       provider: provider,
+      options: {
+        redirectTo: `${window.location.origin}/`, //you are dynamically telling Supabase: 
+        //"Wherever the user started from, send them right back there!"
+      },
     });
     // If there's an error, reset loading state (on success the page redirects)
     if (error) {

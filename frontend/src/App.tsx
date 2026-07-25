@@ -1,9 +1,8 @@
 import React from 'react'
-import { BrowserRouter, Routes, Route } from "react-router-dom";
+import { BrowserRouter, Routes, Route, useParams } from "react-router-dom";
 import Auth from './pages/Auth';
 import Dashboard from './pages/Dashboard';
 import Conversations from './pages/Conversations';
-import { useParams } from 'react-router-dom';
 function ConversationWrapper() {
   const { conversationId } = useParams();
   return <Conversations key={conversationId} />
