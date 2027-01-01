@@ -9,5 +9,5 @@ if (!apiKey) {
 export const model = createOpenRouter({ apiKey, compatibility: "strict" }).chat("anthropic/claude-sonnet-5.6", {
     provider: { data_collection: "deny", zdr: true },
     // Caps what one call can cost. Without it, OpenRouter refuses calls unless the balance covers the model's longest possible answer.
-    extraBody: { max_tokens: 8000 },
+    maxTokens: 8000,
 });
