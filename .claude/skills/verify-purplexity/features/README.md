@@ -33,4 +33,5 @@ Each file has an H1, a one-paragraph description, then exactly four H2s: `Sub-fe
 - [Ask a question](./ask.md)
 - [Follow-up questions](./follow-up.md)
 - [Failed answers](./failed-answers.md)
+- [Sleeping backend](./sleeping-backend.md)
 - [Switch conversations](./switch-conversations.md)

@@ -10,9 +10,8 @@ import React, { useEffect, useRef, useState } from "react";
 import { createClient } from "@/lib/supabase/client";
 import type { User } from "@supabase/supabase-js";
 import { useNavigate } from "react-router-dom";
-import axios from "axios";
 import { CONVERSATION_SAVED } from "@/lib/answer";
-import { BACKEND_URL } from "config";
+import { callBackend } from "@/lib/backend";
 
 const supabase = createClient();
 
@@ -128,7 +127,7 @@ type Conversation = {
 function Dashboard() {
     const navigate = useNavigate();
     const [user, setUser] = useState<User | null>(null);
-    const [conversations, setConversations] = useState<Conversation[]>([]);
+    const [conversations, setConversations] = useState<Conversation[] | null>(null);
     const [query, setQuery] = useState("");
     const [searchFocused, setSearchFocused] = useState(false);
     const inputRef = useRef<HTMLTextAreaElement>(null);
@@ -168,17 +167,13 @@ function Dashboard() {
             if (user) {
                 const { data: { session } } = await supabase.auth.getSession();
                 const jwt = session?.access_token;
-                axios
-                    .get(`${BACKEND_URL}/conversations`, { headers: { Authorization: jwt } })
-                    .then((response) => {
-                        console.log(response.data);
-                        if (response.data.conversations) {
-                            setConversations(response.data.conversations);
-                        }
-                    })
-                    .catch((error) => {
-                        console.log(error);
-                    });
+                if (!jwt) return;
+                try {
+                    const response = await callBackend("/conversations", { headers: { Authorization: jwt } });
+                    if (response.ok) setConversations((await response.json()).conversations);
+                } catch (error) {
+                    console.error("Loading conversations failed:", error);
+                }
             }
         }
         getExistingConversations();
@@ -291,12 +286,12 @@ function Dashboard() {
 
                 {/* Scrollable Conversation List */}
                 <div className="flex-1 overflow-y-auto px-3 pb-3" style={{ scrollbarWidth: "none" }}>
-                    {conversations.length === 0 ? (
+                    {conversations?.length === 0 ? (
                         <p className="px-2 py-3 text-xs" style={{ color: "hsl(240 5% 38%)" }}>
                             No conversations yet.
                         </p>
                     ) : (
-                        conversations.map((conv) => (
+                        conversations?.map((conv) => (
                             <button
                                 key={conv.id}
                                 id={"conv-" + conv.id}

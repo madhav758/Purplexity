@@ -1,4 +1,4 @@
-import { BACKEND_URL } from 'config';
+import { callBackend } from './backend';
 
 export type AnswerEvent =
     | { type: "text"; text: string }
@@ -50,9 +50,9 @@ export function turnsFrom(messages: SavedMessage[]): Turn[] {
 
 export const SIGNED_OUT = "We could not confirm that you are signed in. Sign in again, then retry.";
 const CONNECTION_LOST = "The connection was lost. Check your internet connection and try again.";
+const NOT_REACHED = "We could not reach the server. Wait a minute, then try again.";
 const REQUEST_REFUSED = "Something went wrong. Please try again.";
 
-const START_MS = 90_000; // a sleeping backend is slow to wake
 const SILENCE_MS = 30_000; // the backend sends something at least every 10 seconds
 
 // Asks a question and resolves once the answer is complete and saved, or has failed. Never rejects.
@@ -71,18 +71,23 @@ export async function askQuestion({ token, query, conversationId, questionId, on
     const failed = (message: string) => ({ answer: text, state: { status: "failed" as const, message } });
 
     const request = new AbortController();
-    let giveUp = setTimeout(() => request.abort(), START_MS);
+    let giveUp: ReturnType<typeof setTimeout> | undefined;
     const onBytes = () => {
         clearTimeout(giveUp);
         giveUp = setTimeout(() => request.abort(), SILENCE_MS);
     };
     try {
-        const response = await fetch(`${BACKEND_URL}/purplexity_ask`, {
-            method: "POST",
-            headers: { Authorization: token, "Content-Type": "application/json" },
-            body: JSON.stringify({ query, conversationId, questionId }),
-            signal: request.signal,
-        });
+        let response: Response;
+        try {
+            response = await callBackend("/purplexity_ask", {
+                method: "POST",
+                headers: { Authorization: token, "Content-Type": "application/json" },
+                body: JSON.stringify({ query, conversationId, questionId }),
+            }, request);
+        } catch (error) {
+            console.error("Asking failed:", error);
+            return failed(navigator.onLine ? NOT_REACHED : CONNECTION_LOST);
+        }
         if (response.status === 403) return failed(SIGNED_OUT);
         if (!response.ok || !response.body) return failed(REQUEST_REFUSED);
         onBytes();

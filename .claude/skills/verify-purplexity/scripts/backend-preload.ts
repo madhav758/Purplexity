@@ -1,5 +1,6 @@
 // Preloaded into the real backend (`bun --preload`). The app hardcodes port 3001 and the vendor
 // hosts, so redirect those here and refuse every other non-local request.
+import fs from "node:fs";
 import http from "node:http";
 import https from "node:https";
 import path from "node:path";
@@ -45,4 +46,18 @@ for (const axios of new Set<any>([esm, cjs.default ?? cjs])) axios.interceptors.
 const listen = http.Server.prototype.listen;
 http.Server.prototype.listen = function (this: http.Server, p: any, ...rest: any[]) {
   return p === 3001 ? (listen as any).call(this, port, "127.0.0.1", ...rest) : (listen as any).call(this, p, ...rest);
+} as any;
+
+// `verify sleep` writes a time to this file. Until then, refuse every request the way the real host does
+// for a sleeping backend: a 429 that never reaches the app, so it has no CORS headers.
+const emit = http.Server.prototype.emit;
+http.Server.prototype.emit = function (this: http.Server, event: any, ...args: any[]) {
+  const file = process.env.VERIFY_SLEEP_FILE;
+  if (event === "request" && file && fs.existsSync(file) && Date.now() < Number(fs.readFileSync(file, "utf8"))) {
+    const [req, res] = args;
+    console.log(`asleep, refused ${req.method} ${req.url}`);
+    res.writeHead(429, { "x-render-routing": "hibernate-rate-limited" }).end();
+    return true;
+  }
+  return (emit as any).call(this, event, ...args);
 } as any;
