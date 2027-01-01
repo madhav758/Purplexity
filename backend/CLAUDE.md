@@ -10,9 +10,9 @@ This is a Bun project (not Node.js). Per `.cursor/rules`, default to Bun for eve
 - `bun run index.ts` — start the Express server on port 3000
 - `bun --bun run prisma <cmd>` — run Prisma CLI (e.g. `migrate dev`, `generate`). The `--bun` flag is required; `prisma.config.ts` was generated under that assumption.
 - `bun run seed.ts` — seed a test User against the configured DB (currently hardcoded sample data — see `seed.ts`)
-- `bun test` for tests (no tests exist yet)
+- `bun test` — API tests in `test/`. They run the real app with a throwaway Postgres and local stand-ins for outside services, using the harness in `.claude/skills/verify-purplexity`. They need Postgres binaries and `node` on `PATH`, and no `.env`.
 
-Bun auto-loads `.env`, but `index.ts` still calls `import 'dotenv/config'`. Required env vars: `TAVILY_API_KEY`, `DATABASE_URL` (Postgres, currently Supabase-hosted per comments).
+Bun auto-loads `.env`, but `index.ts` still calls `import 'dotenv/config'`. Required env vars: `OPENROUTER_API_KEY`, `TAVILY_API_KEY`, `DATABASE_URL` and `DIRECT_URL` (Supabase-hosted Postgres), `SUPABASE_URL`, `SUPABASE_URL_SECRET` and `SUPABASE_WEBHOOK_SECRET`.
 
 ## Architecture
 
@@ -23,7 +23,7 @@ The core `/purplexity_ask` flow:
 1. Take `query` from the request body.
 2. Call Tavily (`@tavily/core`) with `searchDepth: "advanced"` to gather web results.
 3. Inject results + query into `PROMPT_TEMPLATE` from `prompt.ts`.
-4. Stream the LLM response via Vercel AI SDK's `streamText` (`ai` package). The model string `openai/gpt-5.5` is routed through whatever provider the AI SDK is configured against — note this isn't a real OpenAI model name, so this currently relies on an AI gateway (OpenRouter / Vercel AI Gateway) to resolve.
+4. Stream the LLM response via Vercel AI SDK's `streamText` (`ai` package). `model.ts` names the provider (OpenRouter), the model, its privacy rules and its length cap. Every model call uses it.
 5. After the model stream ends, append a `<SOURCES>...</SOURCES>` block containing the result URLs and close the connection.
 
 The system prompt (`prompt.ts`) instructs the model to emit a structured envelope:

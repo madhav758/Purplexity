@@ -10,7 +10,7 @@ const port = Number(process.env.VERIFY_BACKEND_PORT!);
 
 function redirect(input: string): string {
   const u = new URL(input);
-  if (u.hostname === "ai-gateway.vercel.sh" || u.hostname === "api.tavily.com") return stub + u.pathname + u.search;
+  if (u.hostname === "openrouter.ai" || u.hostname === "api.tavily.com") return stub + u.pathname + u.search;
   if (u.hostname === "127.0.0.1" || u.hostname === "localhost") return input;
   throw new Error(`verify-purplexity blocked a request to ${u.hostname}`);
 }

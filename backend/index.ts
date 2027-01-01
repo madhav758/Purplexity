@@ -8,6 +8,7 @@ import { middleware, webhookAuth } from "./middleware";
 import cors from "cors";
 import { supabase } from "./client";
 import { prisma } from "./db";
+import { model } from "./model";
 import { log } from "node:console";
 import { PROMPT_TEMPLATE_FOLLOWUP, SYSTEM_PROMPT_FOLLOWUP } from "./prompt_followup";
 // import { z } from "zod";
@@ -90,12 +91,11 @@ app.post("/purplexity_ask", middleware, async (req, res) => {
     //STEP 5 :do sone context engineering on the prompt+ web search response 
 
     //STEP 6 :hit the LLM and stream back the response 
-    // hit the llm? -> llm api/openrouter/ vercel ai gateway
     const prompt = PROMPT_TEMPLATE
         .replace("{{WEB_SEARCH_RESULTS}}", JSON.stringify(webSearchResult))
         .replace("{{USER_QUERY}}", query);
     const result = streamText({
-        model: 'openai/gpt-5.5',
+        model,
         prompt: prompt,
         system: SYSTEM_PROMPT,
     });
@@ -172,7 +172,7 @@ app.post('/purplexity_ask/follow_up', middleware, async (req, res) => {
         .replace('{{PREVIOUS_CONVERSATION}}', messageHistory)
         .replace('{{USER_QUERY}}', query)
     const { text: generatedPrompt } = await generateText({
-        model: 'openai/gpt-5.5',
+        model,
         prompt: promptFollowUp,
         system: SYSTEM_PROMPT_FOLLOWUP,
     })
@@ -196,7 +196,7 @@ app.post('/purplexity_ask/follow_up', middleware, async (req, res) => {
 
     // STEP 3  - Stream the response
     const result = streamText({
-        model: 'openai/gpt-5.5',
+        model,
         system: SYSTEM_PROMPT,
         messages: [...formattedMessageHistory,
         { role: 'user', content: prompt }

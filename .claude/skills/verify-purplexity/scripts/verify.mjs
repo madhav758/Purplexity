@@ -19,7 +19,8 @@ const STATE = path.join(DIR, "state.json");
 const EVIDENCE = path.join(SKILL, "evidence", RUN);
 const WEBHOOK_SECRET = "stub-webhook-secret";
 const HELP = `verify.mjs <command>            (VERIFY_RUN=<name> selects an isolated instance)
-  up                     launch postgres, stubs, backend, frontend and a headless browser
+  up [--api]             launch postgres, stubs, backend, frontend and a headless browser
+                         (--api: backend only, for API tests)
   doctor                 read-only health check
   down                   stop what 'up' started and delete scratch state (evidence is kept)
   goto <path>            open an app path, e.g. goto /auth
@@ -50,12 +51,12 @@ async function until(what, fn, ms = 30000) {
 }
 const get = (u, o = {}) => fetch(u, { signal: AbortSignal.timeout(10000), ...o });
 
-async function up() {
+async function up(apiOnly) {
   const old = readState();
   if (old) fail(`instance "${RUN}" already exists. Use it, run 'down', or pick another VERIFY_RUN.`);
   for (const b of ["bun", "initdb", "postgres", "psql"]) { try { execFileSync("which", [b]); } catch { fail(`${b} is not on PATH`); } }
-  for (const d of [BACKEND, FRONTEND]) if (!fs.existsSync(path.join(d, "node_modules"))) fail(`run 'bun install' in ${d}`);
-  const { chromium } = await import("playwright-core").catch(() => fail(`run: bun install --cwd ${SKILL}`));
+  for (const d of apiOnly ? [BACKEND] : [BACKEND, FRONTEND]) if (!fs.existsSync(path.join(d, "node_modules"))) fail(`run 'bun install' in ${d}`);
+  const { chromium } = apiOnly ? {} : await import("playwright-core").catch(() => fail(`run: bun install --cwd ${SKILL}`));
   fs.mkdirSync(DIR, { recursive: true });
   const ports = {}; for (const k of ["postgres", "stubs", "backend", "frontend", "browser"]) ports[k] = await freePort();
   const st = {
@@ -80,7 +81,7 @@ async function up() {
     // Every variable in backend/.env is overridden and dotenv is pointed at nothing: real credentials never load.
     const env = {
       DOTENV_CONFIG_PATH: "/dev/null", DATABASE_URL: st.db, DIRECT_URL: st.db,
-      SUPABASE_URL: st.stub, SUPABASE_URL_SECRET: "stub", TAVILY_API_KEY: "tvly-stub", AI_GATEWAY_API_KEY: "stub",
+      SUPABASE_URL: st.stub, SUPABASE_URL_SECRET: "stub", TAVILY_API_KEY: "tvly-stub", OPENROUTER_API_KEY: "stub",
       GITHUB_OAUTH_CLIENT_ID: "stub", GITHUB_OAUTH_CLIENT_SECRET: "stub",
       SUPABASE_WEBHOOK_SECRET: WEBHOOK_SECRET, VERIFY_STUB_URL: st.stub, VERIFY_BACKEND_PORT: String(ports.backend),
     };
@@ -91,8 +92,9 @@ async function up() {
 
     start("stubs", process.execPath, [path.join(SCRIPTS, "stubs.mjs")], DIR, { STUB_PORT: String(ports.stubs), BACKEND_PORT: String(ports.backend), WEBHOOK_SECRET });
     await until("stubs", async () => (await get(`${st.stub}/health`)).ok);
-    start("backend", "bun", ["--preload", path.join(SCRIPTS, "backend-preload.ts"), "index.ts"], BACKEND, env);
+    start("backend", "bun", ["--env-file=/dev/null", "--preload", path.join(SCRIPTS, "backend-preload.ts"), "index.ts"], BACKEND, env);
     await until("backend", async () => (await get(`${st.api}/conversations`)).status === 403);
+    if (apiOnly) return console.log(`READY ${st.api}  (run "${RUN}", API only)`);
 
     const bunfig = path.join(DIR, "bunfig.toml");
     fs.writeFileSync(bunfig, `[serve.static]\nplugins = ["bun-plugin-tailwind", ${JSON.stringify(path.join(SCRIPTS, "frontend-plugin.ts"))}]\nenv = "BUN_PUBLIC_*"\n`);
@@ -126,6 +128,7 @@ async function bundle(st) {
 
 async function doctor() {
   const st = need(); let bad = 0;
+  if (!st.procs.frontend) fail(`instance "${RUN}" is API only`);
   const check = async (name, fn) => {
     try { const r = await fn(); if (r === false) throw new Error("check failed"); console.log(`ok    ${name}`); }
     catch (e) { bad++; console.log(`FAIL  ${name}: ${e.message.split("\n")[0]}`); }
@@ -194,7 +197,7 @@ async function drive(cmd, a) {
 }
 
 const [cmd, ...args] = process.argv.slice(2);
-if (cmd === "up") await up();
+if (cmd === "up") await up(args[0] === "--api");
 else if (cmd === "doctor") await doctor();
 else if (cmd === "down") await down();
 else if (cmd === "sql") { const st = need(); try { console.log(psql(st, args.join(" "))); } catch { process.exit(1); } }
