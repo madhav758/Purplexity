@@ -413,6 +413,25 @@ test("every model request goes to Claude Sonnet 5.6, with a length cap, only on 
     }
 });
 
+test("someone with only the public Supabase key cannot read or change any table", async () => {
+    // Supabase gives this role full access to every table, so row level security is the only protection.
+    await $`${verify} sql ${`CREATE ROLE anon; GRANT USAGE ON SCHEMA public TO anon; GRANT ALL ON ALL TABLES IN SCHEMA public TO anon;`}`.env(env).quiet();
+    await ask("/purplexity_ask", await signIn("google"), newQuestion("fills every table"));
+    const list = await $`${verify} sql ${`COPY (SELECT tablename FROM pg_tables WHERE schemaname='public' ORDER BY 1) TO STDOUT`}`.env(env).text();
+    const tables = list.trim().split("\n");
+    expect(tables).toContain("User");
+
+    const rows = async (role: string, table: string) =>
+        Number(await $`${verify} sql ${`SET ROLE ${role}; COPY (SELECT count(*) FROM "${table}") TO STDOUT`}`.env(env).text().then((out) => out.match(/\d+/)?.[0]));
+    for (const table of tables) {
+        const before = await rows("verify", table);
+        expect(before).toBeGreaterThan(0);
+        expect({ table, visible: await rows("anon", table) }).toEqual({ table, visible: 0 });
+        await $`${verify} sql ${`SET ROLE anon; DELETE FROM "${table}"`}`.env(env).quiet().nothrow();
+        expect(await rows("verify", table)).toBe(before);
+    }
+});
+
 test("the backend refuses to start without an OpenRouter key", async () => {
     const backend = Bun.spawn(["bun", "--env-file=/dev/null", "index.ts"], {
         cwd: join(import.meta.dir, ".."),

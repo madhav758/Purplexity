@@ -73,6 +73,7 @@ Read messages in `id` order. The two rows of one save can share a `createdAt`.
 - The Postgres connection goes through `@prisma/adapter-pg` (`PrismaPg`) in `db.ts`, wired into `PrismaClient({ adapter })`. Import the client from `./db` (which imports from `./generated/prisma/client`), not directly from `@prisma/client`.
 - After editing `schema.prisma`, regenerate with `bun --bun run prisma generate` so `generated/prisma` stays in sync.
 - Apply new migrations with `bun --bun run prisma migrate deploy` before deploying a backend that needs them, and deploy the backend before the frontend. `20270101120000_add_message_status` and `20270101180000_add_asked_question` only add to existing data, so the previous backend keeps working after them.
+- Every table needs `ENABLE ROW LEVEL SECURITY` in the migration that creates it. Supabase's public key is in the frontend bundle, and can otherwise read and change the table. Add no policies: the backend owns the tables and is not affected. An API test checks every table.
 - `Message.status` matters only on Assistant messages. Messages saved before `questionId` existed have none, and are paired by position.
 
 ## Conventions
