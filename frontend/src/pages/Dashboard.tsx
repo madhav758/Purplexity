@@ -12,6 +12,8 @@ import type { User } from "@supabase/supabase-js";
 import { useNavigate } from "react-router-dom";
 import { CONVERSATION_SAVED } from "@/lib/answer";
 import { callBackend } from "@/lib/backend";
+import { useQuestionsLeft } from "@/lib/questionsLeft";
+import { QuestionsLeftNote } from "@/components/QuestionsLeftNote";
 
 const supabase = createClient();
 
@@ -129,6 +131,8 @@ function Dashboard() {
     const [user, setUser] = useState<User | null>(null);
     const [conversations, setConversations] = useState<Conversation[] | null>(null);
     const [query, setQuery] = useState("");
+    const questionsLeft = useQuestionsLeft();
+    const noneLeft = questionsLeft?.left === 0;
     const [searchFocused, setSearchFocused] = useState(false);
     const inputRef = useRef<HTMLTextAreaElement>(null);
     const [authLoaded, setAuthLoaded] = useState(false);
@@ -183,7 +187,7 @@ function Dashboard() {
 
 
     function handleSubmit() {
-        if (!query.trim()) return;
+        if (!query.trim() || noneLeft) return;
         const conversationId = crypto.randomUUID();
         navigate(`/conversation/${conversationId}?query=${encodeURIComponent(query.trim())}`)
 
@@ -453,7 +457,7 @@ function Dashboard() {
 
                             <button
                                 id="btn-search-submit"
-                                disabled={!query.trim()}
+                                disabled={!query.trim() || noneLeft}
                                 className="flex items-center justify-center w-9 h-9 rounded-xl transition-all duration-200 cursor-pointer disabled:opacity-30 disabled:cursor-not-allowed"
                                 style={{
                                     background: "linear-gradient(135deg, hsl(270 80% 55%), hsl(240 70% 50%))",
@@ -478,6 +482,8 @@ function Dashboard() {
                         </div>
                     </div>
                 </div>
+
+                <QuestionsLeftNote questionsLeft={questionsLeft} />
 
                 {/* Quick-start suggestion pills */}
                 <div className="flex flex-wrap justify-center gap-2 mt-5" style={{ maxWidth: "660px" }}>

@@ -1,4 +1,5 @@
 import { callBackend } from './backend';
+import { noneLeftMessage, QUESTION_ENDED } from './questionsLeft';
 
 export type AnswerEvent =
     | { type: "text"; text: string }
@@ -89,6 +90,7 @@ export async function askQuestion({ token, query, conversationId, questionId, on
             return failed(navigator.onLine ? NOT_REACHED : CONNECTION_LOST);
         }
         if (response.status === 403) return failed(SIGNED_OUT);
+        if (response.status === 429) return failed(noneLeftMessage(await response.json()));
         if (!response.ok || !response.body) return failed(REQUEST_REFUSED);
         onBytes();
 
@@ -116,6 +118,7 @@ export async function askQuestion({ token, query, conversationId, questionId, on
     } finally {
         clearTimeout(giveUp);
         cancelAnimationFrame(frame);
+        window.dispatchEvent(new Event(QUESTION_ENDED));
     }
     return failed(CONNECTION_LOST);
 }

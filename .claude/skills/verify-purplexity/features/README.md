@@ -15,6 +15,7 @@ The maintained source for verifying what users can do in Purplexity. Read this i
 
 - Signed-in recipes start with `verify goto /auth`, `verify click '#btn-google-signin'`, `verify expect 'text=seeded@verify.test'`.
 - Recipes change the database. For a clean baseline, run `verify down` then `verify up`.
+- Each user can ask 5 questions a day. If a recipe runs out, move to the next day with `verify clock`, or start from a clean baseline.
 - Use `expect` and `gone`, not sleeps.
 
 ## Proof and skip reporting
@@ -33,5 +34,6 @@ Each file has an H1, a one-paragraph description, then exactly four H2s: `Sub-fe
 - [Ask a question](./ask.md)
 - [Follow-up questions](./follow-up.md)
 - [Failed answers](./failed-answers.md)
+- [Daily question limit](./daily-limit.md)
 - [Sleeping backend](./sleeping-backend.md)
 - [Switch conversations](./switch-conversations.md)

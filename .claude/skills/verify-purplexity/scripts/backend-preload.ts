@@ -43,6 +43,13 @@ for (const axios of new Set<any>([esm, cjs.default ?? cjs])) axios.interceptors.
   return c;
 });
 
+// `verify clock` writes an offset in ms to this file. Only Date.now() moves: `new Date()` and timers stay real.
+const realNow = Date.now;
+Date.now = () => {
+  const file = process.env.VERIFY_CLOCK_FILE;
+  return realNow() + (file && fs.existsSync(file) ? Number(fs.readFileSync(file, "utf8")) : 0);
+};
+
 const listen = http.Server.prototype.listen;
 http.Server.prototype.listen = function (this: http.Server, p: any, ...rest: any[]) {
   return p === 3001 ? (listen as any).call(this, port, "127.0.0.1", ...rest) : (listen as any).call(this, p, ...rest);
@@ -53,7 +60,7 @@ http.Server.prototype.listen = function (this: http.Server, p: any, ...rest: any
 const emit = http.Server.prototype.emit;
 http.Server.prototype.emit = function (this: http.Server, event: any, ...args: any[]) {
   const file = process.env.VERIFY_SLEEP_FILE;
-  if (event === "request" && file && fs.existsSync(file) && Date.now() < Number(fs.readFileSync(file, "utf8"))) {
+  if (event === "request" && file && fs.existsSync(file) && realNow() < Number(fs.readFileSync(file, "utf8"))) {
     const [req, res] = args;
     console.log(`asleep, refused ${req.method} ${req.url}`);
     res.writeHead(429, { "x-render-routing": "hibernate-rate-limited" }).end();

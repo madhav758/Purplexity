@@ -36,6 +36,7 @@ const HELP = `verify.mjs <command>            (VERIFY_RUN=<name> selects an isol
                          model (error before any text), midway (error after some text),
                          stall (some text, then silence)
   sleep <ms>             refuse every backend request for this long, like a sleeping host
+  clock <time>           move the backend's clock, e.g. clock 2027-02-01T23:59:00Z. It keeps running from there
   sql <query>            query this run's throwaway database
   logs <stubs|backend|frontend|postgres|browser> [lines]`;
 
@@ -88,7 +89,7 @@ async function up(apiOnly) {
       SUPABASE_URL: st.stub, SUPABASE_URL_SECRET: "stub", TAVILY_API_KEY: "tvly-stub", OPENROUTER_API_KEY: "stub",
       GITHUB_OAUTH_CLIENT_ID: "stub", GITHUB_OAUTH_CLIENT_SECRET: "stub",
       SUPABASE_WEBHOOK_SECRET: WEBHOOK_SECRET, VERIFY_STUB_URL: st.stub, VERIFY_BACKEND_PORT: String(ports.backend),
-      VERIFY_SLEEP_FILE: path.join(DIR, "asleep-until"),
+      VERIFY_SLEEP_FILE: path.join(DIR, "asleep-until"), VERIFY_CLOCK_FILE: path.join(DIR, "clock-offset"),
     };
     const prisma = (...a) => execFileSync("bun", ["--bun", "run", "prisma", ...a], { cwd: BACKEND, env: { ...process.env, ...env }, stdio: "pipe" });
     const schema = path.join(BACKEND, "prisma/schema.prisma"), client = path.join(BACKEND, "generated/prisma/client.ts");
@@ -216,6 +217,12 @@ else if (cmd === "sleep") {
   need(); if (!(Number(args[0]) > 0)) fail("sleep needs a time in ms");
   fs.writeFileSync(path.join(DIR, "asleep-until"), String(Date.now() + Number(args[0])));
   console.log(`ok the backend refuses requests for ${args[0]} ms`);
+}
+else if (cmd === "clock") {
+  need(); const offset = Date.parse(args[0]) - Date.now();
+  if (Number.isNaN(offset)) fail("clock needs a time, e.g. 2027-02-01T23:59:00Z");
+  fs.writeFileSync(path.join(DIR, "clock-offset"), String(offset));
+  console.log(`ok the backend's clock now reads ${args[0]}`);
 }
 else if (cmd === "logs") {
   need(); if (!["stubs", "backend", "frontend", "postgres", "browser"].includes(args[0])) fail("logs needs a service name");
