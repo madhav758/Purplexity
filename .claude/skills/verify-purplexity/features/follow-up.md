@@ -1,0 +1,31 @@
+# Follow-up questions
+
+Inside a conversation, a user asks another question that builds on the earlier messages.
+
+## Sub-features
+
+- `follow-type` asks a typed follow-up.
+- `follow-suggested` asks a suggested follow-up with one click.
+- `follow-context` sends the earlier messages along with the new question.
+- `follow-saved` keeps the new messages when the conversation is reopened.
+
+## How to get to it (user POV)
+
+- Type in the `Ask a follow-up...` box, then press Enter or click the arrow.
+- Click an item under `Suggested`.
+
+## Driving it with verify
+
+Preconditions: signed in as the seeded user, baseline data. Open a conversation with `verify click 'role=button[name="How do tides work"]'` and `verify expect 'main >> text=BRAVO-ANSWER'`.
+
+- **Type and send.** `verify fill '#followup-input' 'what about lakes'`, `verify press Enter`. `verify expect '#followup-input[disabled]'` passes while it streams. Run `verify proof followup-streaming`.
+- **Complete.** `verify expect '#followup-1-0' 20000`. The answer names `what about lakes`, and sources appear. Run `verify proof followup-done`.
+- **Context.** `verify text main` contains `history turns: 3`: two earlier messages plus the new one.
+- **Suggested.** In a freshly opened conversation, `verify click '#followup-hist-0'` sends that suggestion. After a brand-new question the ids are `#followup-init-<n>`. After a follow-up they are `#followup-<turn>-<n>`.
+- **Saved.** Click another conversation, then this one again. `verify expect 'main >> text=what about lakes'` passes.
+
+## Gotchas
+
+- The first follow-up's suggestions are `#followup-1-<n>`, the second's `#followup-3-<n>`. Wait for the right one.
+- If the request fails, the typing dots stay and the box stays disabled. Check `verify logs backend`.
+- A reopened conversation shows no sources, because they are not saved.
