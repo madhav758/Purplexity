@@ -7,7 +7,6 @@ export type AnswerEvent =
     | { type: "done" }
     | { type: "error"; message: string };
 
-// Sent on `window` when an answer has been saved, so that sidebars can reload.
 export const CONVERSATION_SAVED = "conversation-saved";
 
 // Asks a question and resolves once the answer is complete and saved. Rejects if it fails.

@@ -4,7 +4,6 @@ export const USERS = {
   github: { id: "22222222-2222-4222-8222-222222222222", email: "newcomer@verify.test", name: "New Comer", provider: "github" },
 };
 
-// A question containing this makes the model stand-in fail.
 export const FAIL_MARKER = "FAIL-MODEL";
 
 const reply = (answer, followUp) =>

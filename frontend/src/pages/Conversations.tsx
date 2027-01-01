@@ -155,7 +155,7 @@ function Conversations() {
         content: string;
         role: "User" | "Assistant";
         createdAt: string;
-        followUps?: string[];                                       // Assistant messages only
+        followUps?: string[];
     }[]>([]);
 
     const [isStreaming, setIsStreaming] = useState<boolean>(false);  // To show a loading spinner
@@ -188,7 +188,7 @@ function Conversations() {
 
         setIsStreaming(true);
         try {
-            // Not aborted when the user leaves: the answer still finishes and is saved.
+            // Not aborted when the user leaves, so the sidebar still updates when the answer is saved.
             const result = await askQuestion({ path: "/purplexity_ask", token: jwt, query, conversationId, onText: setAnswer });
             setAnswer(result.text);
             setSources(result.sources);

@@ -50,7 +50,6 @@ async function messagesIn(conversationId: string, token: string) {
 
 type Event = { type: string; text?: string; sources?: object[]; questions?: string[]; message?: string };
 
-// Collects a response's events. The moment "done" arrives, it reads the conversation back once.
 async function ask(path: string, token: string, body: { query: string; conversationId: string }) {
     const response = await post(path, token, body);
     expect(response.status).toBe(200);
@@ -77,7 +76,6 @@ async function modelRequests() {
     return (await response.json()) as { model: string; provider: object; max_tokens: number }[];
 }
 
-// What the stand-in model answers, without its tags.
 const answerTo = (query: string, turns: number) =>
     `STUB-ANSWER to "${query}" with **bold text**.\n- history turns: ${turns}\n- end of answer`;
 const followUpsTo = (query: string) => [`Tell me more about ${query}`, `Who disagrees about ${query}`];
@@ -93,7 +91,7 @@ test("a first question streams clean text, then sources and follow-ups, and is s
 
     const { texts, rest, savedAtDone } = await ask("/purplexity_ask", token, { query, conversationId: crypto.randomUUID() });
 
-    expect(texts.length).toBeGreaterThan(3); // arrives in pieces, not all at once
+    expect(texts.length).toBeGreaterThan(3);
     expect(texts.join("")).toBe(answerTo(query, 1));
     expect(rest).toEqual(afterText(query));
     expect(savedAtDone).toMatchObject([
@@ -141,7 +139,6 @@ test("a question is never reported as saved when its id belongs to another conve
     const owner = await signIn("google");
     const before = await messagesIn(SKY, owner);
 
-    // Another user, even with the same question, and the owner with a different question.
     const intruder = await ask("/purplexity_ask", await signIn("github"), { query: "Why is the sky blue?", conversationId: SKY });
     const reused = await ask("/purplexity_ask", owner, { query: "something else", conversationId: SKY });
 
