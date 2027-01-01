@@ -4,11 +4,11 @@ import { afterAll, beforeAll, expect, test } from "bun:test";
 import { $ } from "bun";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { CONVERSATIONS, FAIL_MARKER } from "../../.claude/skills/verify-purplexity/scripts/fixtures.mjs";
+import { CONVERSATIONS } from "../../.claude/skills/verify-purplexity/scripts/fixtures.mjs";
 
 const verify = join(import.meta.dir, "../../.claude/skills/verify-purplexity/scripts/verify.mjs");
 const run = `api-test-${process.pid}`;
-const env = { ...process.env, VERIFY_RUN: run, STUB_CHUNK_MS: "1" };
+const env = { ...process.env, VERIFY_RUN: run, STUB_CHUNK_MS: "1", ANSWER_STALL_MS: "1000" };
 let api: string;
 let stub: string;
 const SKY = CONVERSATIONS[0]!.id; // seeded, owned by the Google user
@@ -40,7 +40,7 @@ function post(path: string, token: string, body: object) {
     });
 }
 
-type Message = { role: string; content: string; followUps?: string[] };
+type Message = { role: string; content: string; questionId: string | null; status: string; followUps?: string[]; error?: string };
 
 async function messagesIn(conversationId: string, token: string) {
     const response = await fetch(`${api}/conversation/${conversationId}`, { headers: { Authorization: token } });
@@ -50,7 +50,7 @@ async function messagesIn(conversationId: string, token: string) {
 
 type Event = { type: string; text?: string; sources?: object[]; questions?: string[]; message?: string };
 
-async function ask(path: string, token: string, body: { query: string; conversationId: string }) {
+async function ask(path: string, token: string, body: { query: string; conversationId: string; questionId?: string }) {
     const response = await post(path, token, body);
     expect(response.status).toBe(200);
     const events: Event[] = [];
@@ -73,7 +73,11 @@ async function ask(path: string, token: string, body: { query: string; conversat
 
 async function modelRequests() {
     const response = await fetch(`${stub}/model-requests`);
-    return (await response.json()) as { model: string; provider: object; max_tokens: number }[];
+    return (await response.json()) as { model: string; provider: object; max_tokens: number; messages: object[] }[];
+}
+
+async function failNext(kind: string) {
+    expect((await fetch(`${stub}/fail-next`, { method: "POST", body: JSON.stringify({ kind }) })).status).toBe(200);
 }
 
 const answerTo = (query: string, turns: number) =>
@@ -116,18 +120,19 @@ test("a follow-up uses the earlier messages, sends the same events and is saved 
     ]);
 });
 
-test("a conversation saved in the old format is returned without tags", async () => {
+test("a conversation saved in the old format is returned without tags, as completed", async () => {
     const messages = await messagesIn(SKY, await signIn("google"));
 
     expect(messages.slice(0, 2)).toMatchObject([
-        { role: "User", content: "Why is the sky blue?" },
-        { role: "Assistant", content: "ALPHA-ANSWER: Rayleigh scattering.", followUps: ["Why are sunsets red?"] },
+        { role: "User", content: "Why is the sky blue?", status: "Completed", questionId: null },
+        { role: "Assistant", content: "ALPHA-ANSWER: Rayleigh scattering.", status: "Completed", questionId: null, followUps: ["Why are sunsets red?"] },
     ]);
 });
 
 test("the same question sent twice at once finishes both times and is saved once", async () => {
     const token = await signIn("google");
-    const body = { query: "why do we yawn", conversationId: crypto.randomUUID() };
+    const conversationId = crypto.randomUUID();
+    const body = { query: "why do we yawn", conversationId, questionId: conversationId };
 
     const answers = await Promise.all([ask("/purplexity_ask", token, body), ask("/purplexity_ask", token, body)]);
 
@@ -135,53 +140,137 @@ test("the same question sent twice at once finishes both times and is saved once
     expect((await messagesIn(body.conversationId, token)).map((m) => m.role)).toEqual(["User", "Assistant"]);
 });
 
-test("a question is never reported as saved when its id belongs to another conversation", async () => {
-    const owner = await signIn("google");
-    const before = await messagesIn(SKY, owner);
+for (const { kind, partial } of [
+    { kind: "search", partial: false },
+    { kind: "model", partial: false },
+    { kind: "midway", partial: true },
+    { kind: "stall", partial: true },
+]) {
+    test(`a first question that fails (${kind}) is saved with a plain message, and a retry replaces it`, async () => {
+        const token = await signIn("google");
+        const conversationId = crypto.randomUUID();
+        const body = { query: `why ${kind}`, conversationId, questionId: conversationId };
+        const partialText = partial ? `STUB-PARTIAL to "${body.query}", cut off here` : "";
 
-    const intruder = await ask("/purplexity_ask", await signIn("github"), { query: "Why is the sky blue?", conversationId: SKY });
-    const reused = await ask("/purplexity_ask", owner, { query: "something else", conversationId: SKY });
+        await failNext(kind);
+        const failed = await ask("/purplexity_ask", token, body);
 
-    for (const { events } of [intruder, reused]) {
-        expect(events.at(-1)!.type).toBe("error");
-        expect(events.map((e) => e.type)).not.toContain("done");
-    }
-    expect(await messagesIn(SKY, owner)).toEqual(before);
-});
+        expect(failed.texts.join("")).toBe(partialText);
+        expect(failed.rest).toEqual([{ type: "error", message: expect.any(String) }]);
+        const { message } = failed.rest[0]!;
+        expect(message).not.toMatch(/stub|credits|40\d|50\d|openrouter|tavily|abort|timed? ?out/i);
+        const question = { role: "User", content: body.query, questionId: conversationId };
+        const saved = await messagesIn(conversationId, token);
+        expect(saved).toMatchObject([
+            question,
+            { role: "Assistant", content: partialText, questionId: conversationId, status: "Failed", error: message },
+        ]);
 
-test("a model failure sends one plain error, never done, and saves nothing", async () => {
+        const requestsBefore = (await modelRequests()).length;
+        const retried = await ask("/purplexity_ask", token, body);
+
+        expect(retried.rest).toEqual(afterText(body.query));
+        expect(retried.texts.join("")).toBe(answerTo(body.query, 1));
+        expect(JSON.stringify((await modelRequests()).slice(requestsBefore))).not.toContain("STUB-PARTIAL");
+        expect(retried.savedAtDone).toMatchObject([
+            question,
+            { role: "Assistant", content: answerTo(body.query, 1), status: "Completed" },
+        ]);
+        expect(retried.savedAtDone[1]).not.toHaveProperty("error");
+    });
+}
+
+test("a failed follow-up stays out of later questions, and its retry keeps its place", async () => {
     const token = await signIn("google");
-    const before = await messagesIn(SKY, token);
     const conversationId = crypto.randomUUID();
-    const query = `please ${FAIL_MARKER}`;
+    const turn = (query: string) => ({ query, conversationId, questionId: crypto.randomUUID() });
+    const [first, broken, later] = [turn("first question"), turn("broken question"), turn("later question")];
+    await ask("/purplexity_ask", token, first);
 
-    const first = await ask("/purplexity_ask", token, { query, conversationId });
-    const followUp = await ask("/purplexity_ask/follow_up", token, { query, conversationId: SKY });
+    await failNext("midway");
+    expect((await ask("/purplexity_ask", token, broken)).rest.map((e) => e.type)).toEqual(["error"]);
+    let before = (await modelRequests()).length;
+    expect((await ask("/purplexity_ask", token, later)).texts.join("")).toBe(answerTo(later.query, 3));
+    const laterRequests = JSON.stringify((await modelRequests()).slice(before));
+    expect(laterRequests).toContain(first.query);
+    expect(laterRequests).not.toMatch(/broken question|STUB-PARTIAL/);
 
-    for (const { events } of [first, followUp]) {
-        expect(events).toEqual([{ type: "error", message: expect.any(String) }]);
-        expect(events[0]!.message).not.toMatch(/stub|credits|402|openrouter/i);
-    }
-    expect(await messagesIn(conversationId, token)).toEqual([]);
-    expect(await messagesIn(SKY, token)).toEqual(before);
+    before = (await modelRequests()).length;
+    const { savedAtDone } = await ask("/purplexity_ask", token, broken);
+
+    expect(JSON.stringify((await modelRequests()).slice(before))).not.toMatch(/later question|STUB-PARTIAL/);
+    expect(savedAtDone.filter((m) => m.role === "User").map((m) => m.content)).toEqual([first.query, broken.query, later.query]);
+    expect(savedAtDone.filter((m) => m.role === "Assistant")).toMatchObject([
+        { content: answerTo(first.query, 1), status: "Completed" },
+        { content: answerTo(broken.query, 3), status: "Completed" },
+        { content: answerTo(later.query, 3), status: "Completed" },
+    ]);
 });
 
-test("a question or conversation id that is not a string is refused", async () => {
+test("a follow-up whose search rewrite fails is saved as failed", async () => {
+    const token = await signIn("google");
+    const conversationId = CONVERSATIONS[1]!.id;
+
+    await failNext("model");
+    const { events } = await ask("/purplexity_ask/follow_up", token, { query: "rewrite fails", conversationId });
+
+    expect(events.map((e) => e.type)).toEqual(["error"]);
+    expect((await messagesIn(conversationId, token)).slice(-2)).toMatchObject([
+        { role: "User", content: "rewrite fails" },
+        { role: "Assistant", content: "", status: "Failed" },
+    ]);
+});
+
+test("old questions that never got an answer are not sent to the model", async () => {
+    const token = await signIn("google");
+    const conversationId = crypto.randomUUID();
+    await $`${verify} sql ${`INSERT INTO "Conversation"(id,title,slug,"userId") SELECT '${conversationId}','old','old',"userId" FROM "Conversation" WHERE id='${SKY}';
+        INSERT INTO "Message"(content,role,"conversationId") VALUES
+        ('never answered','User','${conversationId}'), ('answered with nothing','User','${conversationId}'), ('','Assistant','${conversationId}'),
+        ('answered','User','${conversationId}'), ('old answer','Assistant','${conversationId}');`}`.env(env).quiet();
+
+    const { texts } = await ask("/purplexity_ask", token, { query: "and now", conversationId });
+
+    expect(texts.join("")).toBe(answerTo("and now", 3));
+});
+
+test("resending an answered question replays the saved answer without a model call", async () => {
+    const token = await signIn("google");
+    const conversationId = crypto.randomUUID();
+    const body = { query: "why is snow white", conversationId, questionId: conversationId };
+    const { savedAtDone } = await ask("/purplexity_ask", token, body);
+    const callsBefore = (await modelRequests()).length;
+
+    const { events } = await ask("/purplexity_ask", token, body);
+
+    expect(events).toEqual([
+        { type: "text", text: answerTo(body.query, 1) },
+        { type: "sources", sources: [] },
+        { type: "followUps", questions: followUpsTo(body.query) },
+        { type: "done" },
+    ]);
+    expect((await modelRequests()).length).toBe(callsBefore);
+    expect(await messagesIn(conversationId, token)).toEqual(savedAtDone);
+});
+
+test("a question, conversation id or question id that is not a string is refused", async () => {
     const token = await signIn("google");
     for (const path of ["/purplexity_ask", "/purplexity_ask/follow_up"]) {
         expect((await post(path, token, { query: { a: 1 }, conversationId: SKY })).status).toBe(400);
         expect((await post(path, token, { query: "hello" })).status).toBe(400);
+        expect((await post(path, token, { query: "hello", conversationId: SKY, questionId: 1 })).status).toBe(400);
     }
 });
 
-test("a user cannot add a follow-up to another user's conversation", async () => {
+test("a user cannot ask in another user's conversation", async () => {
     const owner = await signIn("google");
     const before = await messagesIn(SKY, owner);
     const callsBefore = (await modelRequests()).length;
 
-    const response = await post("/purplexity_ask/follow_up", await signIn("github"), { query: "intruder", conversationId: SKY });
-
-    expect(response.status).toBe(404);
+    const intruder = await signIn("github");
+    for (const path of ["/purplexity_ask", "/purplexity_ask/follow_up"]) {
+        expect((await post(path, intruder, { query: "intruder", conversationId: SKY })).status).toBe(404);
+    }
     await Bun.sleep(300);
     expect(await messagesIn(SKY, owner)).toEqual(before);
     expect((await modelRequests()).length).toBe(callsBefore);

@@ -32,6 +32,9 @@ const HELP = `verify.mjs <command>            (VERIFY_RUN=<name> selects an isol
   text <sel>             print visible text
   url                    print the current URL
   proof <name>           save evidence/<run>/<name>.png and <name>.aria.txt
+  fail <kind>            make the next matching call misbehave: search (search returns an error),
+                         model (error before any text), midway (error after some text),
+                         stall (some text, then silence)
   sql <query>            query this run's throwaway database
   logs <stubs|backend|frontend|postgres|browser> [lines]`;
 
@@ -86,7 +89,7 @@ async function up(apiOnly) {
       SUPABASE_WEBHOOK_SECRET: WEBHOOK_SECRET, VERIFY_STUB_URL: st.stub, VERIFY_BACKEND_PORT: String(ports.backend),
     };
     const prisma = (...a) => execFileSync("bun", ["--bun", "run", "prisma", ...a], { cwd: BACKEND, env: { ...process.env, ...env }, stdio: "pipe" });
-    if (!fs.existsSync(path.join(BACKEND, "generated/prisma/client.ts"))) prisma("generate");
+    prisma("generate");
     prisma("migrate", "deploy");
     psql(st, seedSql());
 
@@ -201,6 +204,11 @@ if (cmd === "up") await up(args[0] === "--api");
 else if (cmd === "doctor") await doctor();
 else if (cmd === "down") await down();
 else if (cmd === "sql") { const st = need(); try { console.log(psql(st, args.join(" "))); } catch { process.exit(1); } }
+else if (cmd === "fail") {
+  const r = await get(`${need().stub}/fail-next`, { method: "POST", body: JSON.stringify({ kind: args[0] }) });
+  if (!r.ok) fail((await r.json()).error);
+  console.log(`ok the next matching call fails: ${args[0]}`);
+}
 else if (cmd === "logs") {
   need(); if (!["stubs", "backend", "frontend", "postgres", "browser"].includes(args[0])) fail("logs needs a service name");
   console.log(fs.readFileSync(path.join(DIR, `${args[0]}.log`), "utf8").split("\n").slice(-Number(args[1] ?? 40)).join("\n"));

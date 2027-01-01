@@ -2,7 +2,7 @@
 // Env: STUB_PORT, BACKEND_PORT, STUB_CHUNK_MS (delay between streamed chunks).
 import http from "node:http";
 import { randomUUID } from "node:crypto";
-import { FAIL_MARKER, USERS } from "./fixtures.mjs";
+import { USERS } from "./fixtures.mjs";
 
 const { STUB_PORT, BACKEND_PORT, WEBHOOK_SECRET } = process.env;
 const CHUNK_MS = Number(process.env.STUB_CHUNK_MS ?? 150);
@@ -25,6 +25,15 @@ function session(u) {
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 const usage = { prompt_tokens: 1, completion_tokens: 1, total_tokens: 2 };
 const modelRequests = [];
+
+// Set by POST /fail-next. Only the next call that matches misbehaves.
+const FAIL_KINDS = ["search", "model", "midway", "stall"];
+let failNext = null;
+const takeFailure = (...kinds) => {
+  if (!kinds.includes(failNext)) return null;
+  const kind = failNext; failNext = null;
+  return kind;
+};
 
 http.createServer(async (req, res) => {
   const url = new URL(req.url, `http://127.0.0.1:${STUB_PORT}`);
@@ -75,6 +84,7 @@ http.createServer(async (req, res) => {
 
     // --- Tavily ---
     case "/search":
+      if (takeFailure("search")) return json(500, { detail: { error: "stub: search is down" } });
       return json(200, {
         query: body.query, answer: null, images: [], response_time: 0.01, request_id: randomUUID(),
         results: ["https://www.example.com/one", "https://docs.example.org/two"].map((u, i) => ({
@@ -87,23 +97,34 @@ http.createServer(async (req, res) => {
       modelRequests.push(body);
       const text = m => typeof m.content === "string" ? m.content : m.content.map(p => p.text ?? "").join("");
       const query = text(body.messages.filter(m => m.role === "user").at(-1)).split("##USER_QUERY").at(-1).trim();
-      if (query.includes(FAIL_MARKER)) return json(402, { error: { code: 402, message: "stub: insufficient credits" } });
+      if (takeFailure("model")) return json(402, { error: { code: 402, message: "stub: insufficient credits" } });
       const turns = body.messages.filter(m => m.role !== "system").length;
       const base = { id: `gen-${randomUUID()}`, created: Math.floor(Date.now() / 1000), model: body.model, provider: "Stub" };
       if (!body.stream)
         return json(200, { ...base, object: "chat.completion", usage, choices: [{ index: 0, finish_reason: "stop", message: { role: "assistant", content: `rewritten: ${query}` } }] });
-      const answer = `<ANSWER>\nSTUB-ANSWER to "${query}" with **bold text**.\n- history turns: ${turns}\n- end of answer\n</ANSWER>\n\n<FOLLOW_UPS>\n<question>Tell me more about ${query}</question>\n<question>Who disagrees about ${query}</question>\n</FOLLOW_UPS>`;
+      const failure = takeFailure("midway", "stall");
+      const answer = failure ? `<ANSWER>\nSTUB-PARTIAL to "${query}", cut off here</ANS` : `<ANSWER>\nSTUB-ANSWER to "${query}" with **bold text**.\n- history turns: ${turns}\n- end of answer\n</ANSWER>\n\n<FOLLOW_UPS>\n<question>Tell me more about ${query}</question>\n<question>Who disagrees about ${query}</question>\n</FOLLOW_UPS>`;
       res.writeHead(200, { "content-type": "text/event-stream" });
       const chunk = o => res.write(`data: ${JSON.stringify({ ...base, object: "chat.completion.chunk", ...o })}\n\n`);
       for (const content of answer.match(/[\s\S]{1,12}/g)) {
         chunk({ choices: [{ index: 0, delta: { role: "assistant", content }, finish_reason: null }] });
         await sleep(CHUNK_MS);
       }
+      if (failure === "stall") return; // the connection stays open and silent
+      if (failure === "midway") {
+        chunk({ error: { code: 502, message: "stub: provider disconnected" }, choices: [{ index: 0, delta: { role: "assistant", content: "" }, finish_reason: "error" }] });
+        return res.end();
+      }
       chunk({ choices: [{ index: 0, delta: { role: "assistant", content: "" }, finish_reason: "stop" }] });
       chunk({ choices: [], usage });
       res.write("data: [DONE]\n\n"); return res.end();
     }
-    // For tests: every request the backend sent to OpenRouter.
+    // --- Controls for tests and the verify helper ---
+    case "/fail-next":
+      if (!FAIL_KINDS.includes(body.kind)) return json(400, { error: `kind must be one of: ${FAIL_KINDS.join(", ")}` });
+      failNext = body.kind;
+      return json(200, { ok: true });
+    // Every request the backend sent to OpenRouter.
     case "/model-requests": return json(200, modelRequests);
   }
   console.log(`UNHANDLED ${req.method} ${url.pathname}`);

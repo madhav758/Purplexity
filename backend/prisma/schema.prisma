@@ -42,6 +42,17 @@ model Message{
   conversation        Conversation      @relation(fields:[conversationId],references:[id])
   conversationId      String 
   createdAt           DateTime          @default(now())
+  /// Whether the answer finished or failed. Only meaningful on Assistant messages.
+  status              MessageStatus     @default(Completed)
+  /// Shared by a question and its answer. Null on messages saved before it existed.
+  questionId          String?
+
+  @@unique([conversationId, questionId, role])
+}
+
+enum MessageStatus{
+  Completed
+  Failed
 }
 
 enum MessageRole{

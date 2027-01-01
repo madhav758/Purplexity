@@ -32,4 +32,5 @@ Each file has an H1, a one-paragraph description, then exactly four H2s: `Sub-fe
 - [Sign in and out](./auth.md)
 - [Ask a question](./ask.md)
 - [Follow-up questions](./follow-up.md)
+- [Failed answers](./failed-answers.md)
 - [Switch conversations](./switch-conversations.md)

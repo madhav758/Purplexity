@@ -1,6 +1,6 @@
 
 import { createClient } from '@/lib/supabase/client';
-import { askQuestion, CONVERSATION_SAVED } from '@/lib/answer';
+import { askQuestion, CONVERSATION_SAVED, newTurn, SIGNED_OUT, turnsFrom, type Turn } from '@/lib/answer';
 import { BACKEND_URL } from 'config';
 import React, { useEffect, useRef, useState } from 'react'
 import { useNavigate, useParams, useSearchParams } from 'react-router-dom'
@@ -122,13 +122,6 @@ function getHostname(url: string) {
     catch { return url; }
 }
 // ─── UI-only types ────────────────────────────────────────────────────────────
-type FollowUpTurn = {
-    role: "User" | "Assistant";
-    content: string;
-    sources: { url: string }[];
-    followUps: string[];
-    streaming?: boolean;
-};
 type SidebarConversation = { id: string; title?: string; };
 
 // ─── Main Component ───────────────────────────────────────────────────────────
@@ -136,70 +129,47 @@ function Conversations() {
 
     const navigate = useNavigate();
 
-
-    //1. get the conversatonId ,query from the params 
-    const { conversationId } = useParams();
+    const { conversationId = "" } = useParams();
     const [searchParams] = useSearchParams();
     const query = searchParams.get("query");
 
-    // Capture the query at mount time so it stays visible after navigate() strips ?query= from the URL
-    const [capturedQuery] = useState<string | null>(query);
+    const [turns, setTurns] = useState<Turn[]>([]);
+    const isAnswering = turns.some(t => t.state.status === "answering");
+    const hasLeft = useRef(false);
 
-
-    const [answer, setAnswer] = useState<string>("");
-    const [sources, setSources] = useState<{ url: string }[]>([]);// Array of source objects
-    const [followUps, setFollowUps] = useState<string[]>([]);       // Array of follow-up question strings
-
-    const [messages, setMessages] = useState<{                       // For Mode B history loading
-        id: number;
-        content: string;
-        role: "User" | "Assistant";
-        createdAt: string;
-        followUps?: string[];
-    }[]>([]);
-
-    const [isStreaming, setIsStreaming] = useState<boolean>(false);  // To show a loading spinner
-
-    //2. send the query to to the start stream to strean the response
     useEffect(() => {
-        let left = false;
-        if (query) {
-            startStream(query, () => left)
-        }
-        else {
-            loadHistory();
-        }
-        return () => { left = true; };
+        hasLeft.current = false;
+        // React StrictMode mounts twice in development. The timer makes only the second mount send.
+        // The first question shares the conversation's id, so refreshing the page repeats it instead of adding one.
+        const start = setTimeout(() => query ? answerTurn(conversationId, query) : loadHistory());
+        return () => {
+            clearTimeout(start);
+            hasLeft.current = true;
+        };
     }, [conversationId])
-    // 3. write the logoc for the startStream function 
 
-    async function startStream(query: string, hasLeft: () => boolean) {
-        //3.1 get the access token and do a fetch to teh /purplexity_ask endpoint send the token as header
-        // and the query and conversationId as the body to the backend
-        const { data: { session }, error } = await Supabase.auth.getSession()
-        const jwt = session?.access_token;
-        if (!jwt) {
-            console.error("No active session found");
-            return;
-        }
+    const updateTurn = (id: string, changes: Partial<Turn>) =>
+        setTurns(prev => prev.map(t => t.id === id ? { ...t, ...changes } : t));
 
-        // React StrictMode mounts twice in development. Only the second mount sends.
-        if (hasLeft()) return;
+    // Asks a new question, or asks again when a turn with this id is already shown.
+    async function answerTurn(id: string, question: string) {
+        const turn = newTurn(id, question);
+        setTurns(prev => prev.some(t => t.id === id) ? prev.map(t => t.id === id ? turn : t) : [...prev, turn]);
 
-        setIsStreaming(true);
-        try {
-            // Not aborted when the user leaves, so the sidebar still updates when the answer is saved.
-            const result = await askQuestion({ path: "/purplexity_ask", token: jwt, query, conversationId, onText: setAnswer });
-            setAnswer(result.text);
-            setSources(result.sources);
-            setFollowUps(result.followUps);
-            if (!hasLeft()) navigate(`/conversation/${conversationId}`, { replace: true })
-        } catch (error: any) {
-            console.error(error.message);
-        } finally {
-            setIsStreaming(false);
+        const { data: { session } } = await Supabase.auth.getSession();
+        if (!session) return updateTurn(id, { state: { status: "failed", message: SIGNED_OUT } });
+
+        // Not aborted when the user leaves, so the sidebar still updates when the answer is saved.
+        const result = await askQuestion({
+            token: session.access_token, query: question, conversationId, questionId: id,
+            onText: answer => updateTurn(id, { answer }),
+        });
+        updateTurn(id, result);
+        if (query && result.state.status === "completed" && !hasLeft.current) {
+            navigate(`/conversation/${conversationId}`, { replace: true });
         }
     }
+
     async function loadHistory() {
         const { data: { session }, error } = await Supabase.auth.getSession()
         const jwt = session?.access_token;
@@ -212,8 +182,9 @@ function Conversations() {
                 'Authorization': jwt,
             }
         }).then((response) => {
-            console.log(response.data.conversation.messages)
-            setMessages(response.data.conversation.messages)
+            const saved = turnsFrom(response.data.conversation.messages);
+            // Keeps a question asked before the history arrived.
+            setTurns(prev => [...saved.filter(s => !prev.some(t => t.id === s.id)), ...prev]);
         })
             .catch((error) => {
                 console.log("AXIOS ERROR: ", error);
@@ -225,7 +196,6 @@ function Conversations() {
     const [inputFocused, setInputFocused] = useState(false);
     const [userEmail, setUserEmail] = useState("");
     const [sidebarConversations, setSidebarConversations] = useState<SidebarConversation[]>([]);
-    const [followUpTurns, setFollowUpTurns] = useState<FollowUpTurn[]>([]);
     const inputRef = useRef<HTMLTextAreaElement>(null);
     const bottomRef = useRef<HTMLDivElement>(null);
 
@@ -247,41 +217,16 @@ function Conversations() {
         return () => window.removeEventListener(CONVERSATION_SAVED, loadSidebar);
     }, [conversationId]);
 
-    // Auto-scroll to bottom when new content arrives
+    // Auto-scroll to bottom when the last turn changes. Retrying an earlier one does not move the page.
+    const lastTurn = turns.at(-1);
     useEffect(() => {
         bottomRef.current?.scrollIntoView({ behavior: "smooth" });
-    }, [answer, followUpTurns, messages]);
+    }, [lastTurn]);
 
-    // Follow-up stream handler — hits /purplexity_ask/follow_up
-    async function startFollowUpStream(q: string) {
+    function askFollowUp(q: string) {
         if (!q.trim()) return;
         setFollowUpInput("");
-        const { data: { session } } = await Supabase.auth.getSession();
-        const jwt = session?.access_token;
-        if (!jwt) return;
-
-        setFollowUpTurns(prev => [
-            ...prev,
-            { role: "User", content: q, sources: [], followUps: [] },
-            { role: "Assistant", content: "", sources: [], followUps: [], streaming: true },
-        ]);
-
-        const updateAnswer = (changes: Partial<FollowUpTurn>) => setFollowUpTurns(prev => {
-            const next = [...prev];
-            next[next.length - 1] = { ...next[next.length - 1], ...changes } as FollowUpTurn;
-            return next;
-        });
-
-        try {
-            const { text, sources, followUps } = await askQuestion({
-                path: "/purplexity_ask/follow_up", token: jwt, query: q, conversationId,
-                onText: content => updateAnswer({ content }),
-            });
-            updateAnswer({ content: text, sources, followUps, streaming: false });
-        } catch (err: any) {
-            console.error("followUp error:", err.message);
-            updateAnswer({ streaming: false });
-        }
+        answerTurn(crypto.randomUUID(), q);
     }
 
     async function handleLogout() {
@@ -290,9 +235,6 @@ function Conversations() {
     }
 
     const initials = userEmail ? userEmail.slice(0, 2).toUpperCase() : "U";
-    const anyFollowUpStreaming = followUpTurns.some(t => t.streaming);
-    const isAnythingStreaming = isStreaming || anyFollowUpStreaming;
-    const lastFollowUpAssistantIdx = followUpTurns.map(t => t.role).lastIndexOf("Assistant");
 
     // Simple markdown → JSX renderer (bold, italic, inline code, headings, bullets)
     function renderMarkdown(text: string): React.ReactNode {
@@ -444,9 +386,8 @@ function Conversations() {
                 <div className="flex-1 overflow-y-auto px-6 py-8" style={{ scrollbarWidth: "none" }}>
                     <div className="mx-auto flex flex-col gap-6" style={{ maxWidth: "720px" }}>
 
-                        {/* ── Mode A: initial query + streaming answer ── */}
-                        {capturedQuery && (
-                            <>
+                        {turns.map(({ id, question, answer, sources, followUps, state }, index) => (
+                            <React.Fragment key={id}>
                                 {/* User bubble */}
                                 <div className="flex justify-end">
                                     <div className="px-4 py-3 rounded-2xl text-sm leading-relaxed"
@@ -457,12 +398,12 @@ function Conversations() {
                                             color: "hsl(0 0% 92%)",
                                             boxShadow: "0 4px 20px rgba(139,92,246,0.15)",
                                         }}>
-                                        {capturedQuery}
+                                        {question}
                                     </div>
                                 </div>
 
-                                {/* Assistant answer bubble */}
-                                {(isStreaming || answer) && (
+                                {/* Assistant answer bubble. Some old questions never got an answer. */}
+                                {(answer || state.status !== "completed") && (
                                     <div className="flex items-start gap-3">
                                         <PurplexityAvatar />
                                         <div className="flex flex-col gap-3" style={{ maxWidth: "calc(100% - 42px)" }}>
@@ -475,14 +416,26 @@ function Conversations() {
                                                     color: "hsl(0 0% 88%)",
                                                     boxShadow: "0 4px 24px rgba(0,0,0,0.25)",
                                                 }}>
-                                                <p style={{ margin: 0 }}>
-                                                    {isStreaming && !answer
-                                                        ? <TypingDots />
-                                                        : <>{renderMarkdown(answer)}{isStreaming && <StreamingCursor />}</>}
-                                                </p>
+                                                {state.status === "answering" && !answer
+                                                    ? <TypingDots />
+                                                    : <>{answer && renderMarkdown(answer)}{state.status === "answering" && <StreamingCursor />}</>}
+
+                                                {state.status === "failed" && (
+                                                    <div className="flex flex-wrap items-center gap-3" style={{ marginTop: answer ? 12 : 0 }}>
+                                                        <p role="alert" style={{ margin: 0, color: "hsl(0 80% 75%)" }}>{state.message}</p>
+                                                        <button id={`btn-retry-${index}`}
+                                                            onClick={() => answerTurn(id, question)}
+                                                            disabled={isAnswering}
+                                                            className="px-3 py-1.5 rounded-lg text-xs font-medium transition-all duration-150 cursor-pointer hover:brightness-125 disabled:opacity-40 disabled:cursor-not-allowed"
+                                                            style={{ color: "hsl(0 0% 85%)", background: "rgba(139,92,246,0.10)", border: "1px solid rgba(139,92,246,0.20)" }}
+                                                        >
+                                                            Retry
+                                                        </button>
+                                                    </div>
+                                                )}
 
                                                 {/* Sources after answer */}
-                                                {!isStreaming && sources.length > 0 && (
+                                                {sources.length > 0 && (
                                                     <>
                                                         <hr style={{ margin: "12px 0 10px", border: "none", borderTop: "1px solid rgba(255,255,255,0.07)" }} />
                                                         <div className="flex flex-wrap items-center gap-2">
@@ -503,17 +456,17 @@ function Conversations() {
                                                 )}
                                             </div>
 
-                                            {/* Follow-up spark list — shown only when no follow-up turns yet */}
-                                            {!isStreaming && followUps.length > 0 && followUpTurns.length === 0 && (
+                                            {/* Suggested follow-ups, only on the last turn */}
+                                            {state.status === "completed" && followUps.length > 0 && index === turns.length - 1 && (
                                                 <div className="flex flex-col" style={{ gap: "2px" }}>
                                                     <p className="text-xs font-semibold uppercase tracking-widest mb-1" style={{ color: "hsl(240 5% 38%)" }}>Suggested</p>
                                                     {followUps.map((q, qi) => (
-                                                        <button key={qi} id={`followup-init-${qi}`}
-                                                            onClick={() => startFollowUpStream(q)}
-                                                            disabled={isAnythingStreaming}
+                                                        <button key={qi} id={`followup-${index}-${qi}`}
+                                                            onClick={() => askFollowUp(q)}
+                                                            disabled={isAnswering}
                                                             className="flex items-center gap-2.5 text-left px-3 py-2.5 rounded-xl text-sm transition-all duration-150 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
                                                             style={{ color: "hsl(240 5% 68%)", background: "transparent", border: "1px solid transparent" }}
-                                                            onMouseEnter={e => { if (!isAnythingStreaming) { e.currentTarget.style.background = "rgba(139,92,246,0.07)"; e.currentTarget.style.borderColor = "rgba(139,92,246,0.15)"; e.currentTarget.style.color = "hsl(270 70% 80%)"; } }}
+                                                            onMouseEnter={e => { if (!isAnswering) { e.currentTarget.style.background = "rgba(139,92,246,0.07)"; e.currentTarget.style.borderColor = "rgba(139,92,246,0.15)"; e.currentTarget.style.color = "hsl(270 70% 80%)"; } }}
                                                             onMouseLeave={e => { e.currentTarget.style.background = "transparent"; e.currentTarget.style.borderColor = "transparent"; e.currentTarget.style.color = "hsl(240 5% 68%)"; }}
                                                         >
                                                             <span style={{ color: "hsl(270 80% 65%)", fontSize: 13, flexShrink: 0 }}>✦</span>
@@ -525,146 +478,8 @@ function Conversations() {
                                         </div>
                                     </div>
                                 )}
-                            </>
-                        )}
-
-                        {/* ── Mode B: history messages ── */}
-                        {/* ── Mode B: history messages ── */}
-                        {!capturedQuery && messages.map((msg, idx) => {
-                            const isAssistant = msg.role === "Assistant";
-                            const isLastMessage = idx === messages.length - 1;
-                            const msgFollowUps = (isAssistant && isLastMessage) ? msg.followUps ?? [] : [];
-
-                            return msg.role === "User" ? (
-                                <div key={idx} className="flex justify-end">
-                                    <div className="px-4 py-3 rounded-2xl text-sm leading-relaxed"
-                                        style={{
-                                            maxWidth: "70%",
-                                            background: "linear-gradient(135deg, hsl(270 60% 30%), hsl(250 55% 28%))",
-                                            border: "1px solid rgba(139,92,246,0.25)",
-                                            color: "hsl(0 0% 92%)",
-                                            boxShadow: "0 4px 20px rgba(139,92,246,0.15)",
-                                        }}>
-                                        {msg.content}
-                                    </div>
-                                </div>
-                            ) : (
-                                <div key={idx} className="flex items-start gap-3">
-                                    <PurplexityAvatar />
-                                    <div className="flex flex-col gap-3" style={{ maxWidth: "calc(100% - 42px)" }}>
-                                        <div className="px-5 py-4 rounded-2xl text-sm leading-relaxed"
-                                            style={{
-                                                background: "rgba(255,255,255,0.04)",
-                                                backdropFilter: "blur(12px)",
-                                                WebkitBackdropFilter: "blur(12px)",
-                                                border: "1px solid rgba(255,255,255,0.08)",
-                                                color: "hsl(0 0% 88%)",
-                                                boxShadow: "0 4px 24px rgba(0,0,0,0.25)",
-                                            }}>
-                                            <p style={{ margin: 0 }}>{renderMarkdown(msg.content)}</p>
-                                        </div>
-                                        {msgFollowUps.length > 0 && (
-                                            <div className="flex flex-col" style={{ gap: "2px" }}>
-                                                <p className="text-xs font-semibold uppercase tracking-widest mb-1"
-                                                    style={{ color: "hsl(240 5% 38%)" }}>Suggested</p>
-                                                {msgFollowUps.map((q, qi) => (
-                                                    <button key={qi} id={`followup-hist-${qi}`}
-                                                        onClick={() => startFollowUpStream(q)}
-                                                        disabled={isAnythingStreaming}
-                                                        className="flex items-center gap-2.5 text-left px-3 py-2.5 rounded-xl text-sm transition-all duration-150 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
-                                                        style={{ color: "hsl(240 5% 68%)", background: "transparent", border: "1px solid transparent" }}
-                                                        onMouseEnter={e => { if (!isAnythingStreaming) { e.currentTarget.style.background = "rgba(139,92,246,0.07)"; e.currentTarget.style.borderColor = "rgba(139,92,246,0.15)"; e.currentTarget.style.color = "hsl(270 70% 80%)"; } }}
-                                                        onMouseLeave={e => { e.currentTarget.style.background = "transparent"; e.currentTarget.style.borderColor = "transparent"; e.currentTarget.style.color = "hsl(240 5% 68%)"; }}
-                                                    >
-                                                        <span style={{ color: "hsl(270 80% 65%)", fontSize: 13, flexShrink: 0 }}>✦</span>
-                                                        <span>{q}</span>
-                                                    </button>
-                                                ))}
-                                            </div>
-                                        )}
-                                    </div>
-                                </div>
-                            );
-                        })}
-
-                        {/* ── Follow-up turns (both modes) ── */}
-                        {followUpTurns.map((turn, idx) => {
-                            const isLastAssistant = idx === lastFollowUpAssistantIdx;
-                            return turn.role === "User" ? (
-                                <div key={`fu-${idx}`} className="flex justify-end">
-                                    <div className="px-4 py-3 rounded-2xl text-sm leading-relaxed"
-                                        style={{
-                                            maxWidth: "70%",
-                                            background: "linear-gradient(135deg, hsl(270 60% 30%), hsl(250 55% 28%))",
-                                            border: "1px solid rgba(139,92,246,0.25)",
-                                            color: "hsl(0 0% 92%)",
-                                            boxShadow: "0 4px 20px rgba(139,92,246,0.15)",
-                                        }}>
-                                        {turn.content}
-                                    </div>
-                                </div>
-                            ) : (
-                                <div key={`fu-${idx}`} className="flex items-start gap-3">
-                                    <PurplexityAvatar />
-                                    <div className="flex flex-col gap-3" style={{ maxWidth: "calc(100% - 42px)" }}>
-                                        <div className="px-5 py-4 rounded-2xl text-sm leading-relaxed"
-                                            style={{
-                                                background: "rgba(255,255,255,0.04)",
-                                                backdropFilter: "blur(12px)",
-                                                WebkitBackdropFilter: "blur(12px)",
-                                                border: "1px solid rgba(255,255,255,0.08)",
-                                                color: "hsl(0 0% 88%)",
-                                                boxShadow: "0 4px 24px rgba(0,0,0,0.25)",
-                                            }}>
-                                            <p style={{ margin: 0 }}>
-                                                {turn.streaming && !turn.content
-                                                    ? <TypingDots />
-                                                    : <>{renderMarkdown(turn.content)}{turn.streaming && <StreamingCursor />}</>}
-                                            </p>
-                                            {!turn.streaming && turn.sources.length > 0 && (
-                                                <>
-                                                    <hr style={{ margin: "12px 0 10px", border: "none", borderTop: "1px solid rgba(255,255,255,0.07)" }} />
-                                                    <div className="flex flex-wrap items-center gap-2">
-                                                        <span className="text-xs font-semibold uppercase tracking-widest" style={{ color: "hsl(240 5% 40%)" }}>Sources</span>
-                                                        {turn.sources.map((src, si) => (
-                                                            <a key={si} href={src.url} target="_blank" rel="noreferrer"
-                                                                className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-xs transition-all duration-150"
-                                                                style={{ background: "rgba(139,92,246,0.08)", border: "1px solid rgba(139,92,246,0.16)", color: "hsl(270 60% 72%)", textDecoration: "none" }}
-                                                                onMouseEnter={e => { e.currentTarget.style.background = "rgba(139,92,246,0.16)"; e.currentTarget.style.borderColor = "rgba(139,92,246,0.30)"; }}
-                                                                onMouseLeave={e => { e.currentTarget.style.background = "rgba(139,92,246,0.08)"; e.currentTarget.style.borderColor = "rgba(139,92,246,0.16)"; }}
-                                                            >
-                                                                <span style={{ opacity: 0.55 }}>[{si + 1}]</span>
-                                                                {getHostname(src.url)}
-                                                            </a>
-                                                        ))}
-                                                    </div>
-                                                </>
-                                            )}
-                                        </div>
-
-                                        {/* Spark list only on last assistant follow-up */}
-                                        {!turn.streaming && isLastAssistant && turn.followUps.length > 0 && (
-                                            <div className="flex flex-col" style={{ gap: "2px" }}>
-                                                <p className="text-xs font-semibold uppercase tracking-widest mb-1" style={{ color: "hsl(240 5% 38%)" }}>Suggested</p>
-                                                {turn.followUps.map((q, qi) => (
-                                                    <button key={qi} id={`followup-${idx}-${qi}`}
-                                                        onClick={() => startFollowUpStream(q)}
-                                                        disabled={isAnythingStreaming}
-                                                        className="flex items-center gap-2.5 text-left px-3 py-2.5 rounded-xl text-sm transition-all duration-150 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
-                                                        style={{ color: "hsl(240 5% 68%)", background: "transparent", border: "1px solid transparent" }}
-                                                        onMouseEnter={e => { if (!isAnythingStreaming) { e.currentTarget.style.background = "rgba(139,92,246,0.07)"; e.currentTarget.style.borderColor = "rgba(139,92,246,0.15)"; e.currentTarget.style.color = "hsl(270 70% 80%)"; } }}
-                                                        onMouseLeave={e => { e.currentTarget.style.background = "transparent"; e.currentTarget.style.borderColor = "transparent"; e.currentTarget.style.color = "hsl(240 5% 68%)"; }}
-                                                    >
-                                                        <span style={{ color: "hsl(270 80% 65%)", fontSize: 13, flexShrink: 0 }}>✦</span>
-                                                        <span>{q}</span>
-                                                    </button>
-                                                ))}
-                                            </div>
-                                        )}
-                                    </div>
-                                </div>
-                            );
-                        })}
+                            </React.Fragment>
+                        ))}
 
                         <div ref={bottomRef} />
                     </div>
@@ -694,20 +509,20 @@ function Conversations() {
                                 onFocus={() => setInputFocused(true)}
                                 onBlur={() => setInputFocused(false)}
                                 placeholder="Ask a follow-up..."
-                                disabled={isAnythingStreaming}
+                                disabled={isAnswering}
                                 className="w-full resize-none bg-transparent outline-none px-5 pt-4 pb-4 pr-16 text-sm leading-relaxed disabled:opacity-50"
                                 style={{ color: "hsl(0 0% 90%)", caretColor: "hsl(270 80% 70%)" }}
                                 onKeyDown={e => {
                                     if (e.key === "Enter" && !e.shiftKey) {
                                         e.preventDefault();
-                                        startFollowUpStream(followUpInput);
+                                        askFollowUp(followUpInput);
                                     }
                                 }}
                             />
                             <button
                                 id="btn-followup-submit"
-                                disabled={!followUpInput.trim() || isAnythingStreaming}
-                                onClick={() => startFollowUpStream(followUpInput)}
+                                disabled={!followUpInput.trim() || isAnswering}
+                                onClick={() => askFollowUp(followUpInput)}
                                 className="absolute right-3 flex items-center justify-center w-9 h-9 rounded-xl transition-all duration-200 cursor-pointer disabled:opacity-30 disabled:cursor-not-allowed"
                                 style={{
                                     top: "50%",

@@ -21,11 +21,11 @@ Preconditions: signed in as the seeded user, baseline data. Open a conversation 
 - **Type and send.** `verify fill '#followup-input' 'what about lakes'`, `verify press Enter`. `verify expect '#followup-input[disabled]'` passes while it streams. Run `verify proof followup-streaming`.
 - **Complete.** `verify expect '#followup-1-0' 20000`. The answer names `what about lakes`, and sources appear. Run `verify proof followup-done`.
 - **Context.** `verify text main` contains `history turns: 3`: two earlier messages plus the new one.
-- **Suggested.** In a freshly opened conversation, `verify click '#followup-hist-0'` sends that suggestion. After a brand-new question the ids are `#followup-init-<n>`. After a follow-up they are `#followup-<turn>-<n>`.
+- **Suggested.** In a freshly opened conversation, `verify click '#followup-0-0'` sends that suggestion. `verify expect '#followup-1-0' 20000` passes when it is answered, and `verify gone '#followup-0-0'` passes, because only the last answer shows suggestions.
 - **Saved.** Click another conversation, then this one again. `verify expect 'main >> text=what about lakes'` passes.
 
 ## Gotchas
 
-- The first follow-up's suggestions are `#followup-1-<n>`, the second's `#followup-3-<n>`. Wait for the right one.
-- To make an answer fail, put `FAIL-MODEL` in the question. The typing dots go away and the box unlocks, but no error is shown. Nothing is saved. The cause is in `verify logs backend`.
+- Suggestion ids are `#followup-<turn>-<n>`. Turns count every question in the conversation from 0, so the first follow-up in a seeded conversation is turn 1 and the second is turn 2. Wait for the right one.
+- For answers that fail, see [Failed answers](./failed-answers.md).
 - A reopened conversation shows no sources, because they are not saved.

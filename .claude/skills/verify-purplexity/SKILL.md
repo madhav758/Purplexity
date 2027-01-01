@@ -1,6 +1,6 @@
 ---
 name: verify-purplexity
-description: Drives the real Purplexity web app (React frontend, Express backend, Postgres) in an isolated local instance and captures proof. Use to verify or reproduce UI or backend behavior, such as sign-in, asking a question, streaming answers, follow-ups, and switching conversations, or before claiming a change works.
+description: Drives the real Purplexity web app (React frontend, Express backend, Postgres) in an isolated local instance and captures proof. Use to verify or reproduce UI or backend behavior, such as sign-in, asking a question, streaming answers, follow-ups, failed answers and retries, and switching conversations, or before claiming a change works.
 ---
 
 # Verify Purplexity
@@ -65,6 +65,13 @@ verify sql 'select id, role, content from "Message" order by id'
 - For a bug fix, show the same steps failing without the fix. Use a scratch copy of the repo, not the user's working tree.
 
 **What is not real.** `scripts/stubs.mjs` stands in for Supabase Auth, Tavily and OpenRouter. It proves the app's handling of their responses. It does not prove real OAuth consent screens, search quality, model output, vendor errors, or the production database webhook. Say so in any report. The backend and browser refuse all non-local hosts.
+
+To make an answer fail, run `verify fail <kind>` just before asking. Only the next matching call misbehaves:
+
+- `search`: the search returns an error.
+- `model`: the next model call is refused before any text. In a follow-up, that call is the search rewrite.
+- `midway`: the model sends some text, then an error.
+- `stall`: the model sends some text, then nothing. The backend gives up after 30 seconds. Set `ANSWER_STALL_MS` on `verify up` to shorten that.
 
 To slow or speed up streaming, set `STUB_CHUNK_MS` (default 150) on `verify up`.
 
