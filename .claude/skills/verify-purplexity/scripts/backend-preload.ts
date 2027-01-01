@@ -1,0 +1,48 @@
+// Preloaded into the real backend (`bun --preload`). The app hardcodes port 3001 and the vendor
+// hosts, so redirect those here and refuse every other non-local request.
+import http from "node:http";
+import https from "node:https";
+import path from "node:path";
+import { createRequire } from "node:module";
+
+const stub = process.env.VERIFY_STUB_URL!;
+const port = Number(process.env.VERIFY_BACKEND_PORT!);
+
+function redirect(input: string): string {
+  const u = new URL(input);
+  if (u.hostname === "ai-gateway.vercel.sh" || u.hostname === "api.tavily.com") return stub + u.pathname + u.search;
+  if (u.hostname === "127.0.0.1" || u.hostname === "localhost") return input;
+  throw new Error(`verify-purplexity blocked a request to ${u.hostname}`);
+}
+
+const realFetch = globalThis.fetch;
+globalThis.fetch = ((input: any, init?: any) =>
+  input instanceof Request
+    ? realFetch(new Request(redirect(input.url), input), init)
+    : realFetch(redirect(String(input)), init)) as typeof fetch;
+
+// Hard stop below every HTTP client: if a redirect is ever missed, fail here instead of reaching the internet.
+const local = (h: unknown) => h === "127.0.0.1" || h === "localhost";
+for (const mod of [http, https] as any[]) for (const fn of ["request", "get"]) {
+  const real = mod[fn];
+  mod[fn] = function (...args: any[]) {
+    const o = args[0];
+    const host = typeof o === "string" ? new URL(o).hostname : (o.hostname ?? o.host ?? "localhost").replace(/:\d+$/, "");
+    if (!local(host)) throw new Error(`verify-purplexity blocked a request to ${host}`);
+    return real.apply(this, args);
+  };
+}
+
+// Tavily uses axios, not fetch. The ESM and CJS builds are separate instances, so redirect both.
+const tavily = Bun.resolveSync("@tavily/core", process.cwd());
+const esm = (await import(Bun.resolveSync("axios", path.dirname(tavily)))).default;
+const cjs = createRequire(tavily)("axios");
+for (const axios of new Set<any>([esm, cjs.default ?? cjs])) axios.interceptors.request.use((c: any) => {
+  c.url = redirect(c.baseURL ? new URL(c.url, c.baseURL).href : c.url);
+  return c;
+});
+
+const listen = http.Server.prototype.listen;
+http.Server.prototype.listen = function (this: http.Server, p: any, ...rest: any[]) {
+  return p === 3001 ? (listen as any).call(this, port, "127.0.0.1", ...rest) : (listen as any).call(this, p, ...rest);
+} as any;

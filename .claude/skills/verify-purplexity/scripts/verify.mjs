@@ -1,0 +1,206 @@
+#!/usr/bin/env node
+// Usage: verify.mjs <command>. Run with no command for help.
+import { spawn, execFileSync } from "node:child_process";
+import fs from "node:fs";
+import net from "node:net";
+import os from "node:os";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import { seedSql, USERS } from "./fixtures.mjs";
+
+const SCRIPTS = path.dirname(fileURLToPath(import.meta.url));
+const SKILL = path.dirname(SCRIPTS);
+const REPO = path.resolve(SKILL, "../../..");
+const BACKEND = path.join(REPO, "backend"), FRONTEND = path.join(REPO, "frontend");
+const RUN = process.env.VERIFY_RUN ?? "default";
+if (!/^[\w-]+$/.test(RUN)) fail("VERIFY_RUN may only contain letters, digits, _ and -");
+const DIR = path.join(fs.realpathSync(os.tmpdir()), "verify-purplexity", RUN);
+const STATE = path.join(DIR, "state.json");
+const EVIDENCE = path.join(SKILL, "evidence", RUN);
+const WEBHOOK_SECRET = "stub-webhook-secret";
+const HELP = `verify.mjs <command>            (VERIFY_RUN=<name> selects an isolated instance)
+  up                     launch postgres, stubs, backend, frontend and a headless browser
+  doctor                 read-only health check
+  down                   stop what 'up' started and delete scratch state (evidence is kept)
+  goto <path>            open an app path, e.g. goto /auth
+  click|hover <sel>      sel is any Playwright selector, e.g. 'role=button[name="New Thread"]'
+  fill <sel> <text>      type into a field
+  press <key>            e.g. press Enter
+  expect <sel> [ms]      wait until visible (default 10000)
+  gone <sel> [ms]        wait until absent or hidden
+  text <sel>             print visible text
+  url                    print the current URL
+  proof <name>           save evidence/<run>/<name>.png and <name>.aria.txt
+  sql <query>            query this run's throwaway database
+  logs <stubs|backend|frontend|postgres|browser> [lines]`;
+
+function fail(m) { console.error(`FAIL ${m}`); process.exit(1); }
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+const alive = pid => { try { process.kill(pid, 0); return true; } catch { return false; } };
+const startedAt = pid => { try { return execFileSync("ps", ["-o", "lstart=", "-p", String(pid)], { encoding: "utf8" }).trim(); } catch { return ""; } };
+const ours = p => alive(p.pid) && startedAt(p.pid) === p.started; // guards against pid reuse
+const readState = () => fs.existsSync(STATE) ? JSON.parse(fs.readFileSync(STATE, "utf8")) : null;
+const need = () => readState() ?? fail(`no instance "${RUN}". Run: verify.mjs up`);
+const freePort = () => new Promise(r => { const s = net.createServer().listen(0, "127.0.0.1", () => { const { port } = s.address(); s.close(() => r(port)); }); });
+const psql = (st, q) => execFileSync("psql", ["-X", "-v", "ON_ERROR_STOP=1", "-P", "pager=off", st.db, "-c", q], { encoding: "utf8" });
+async function until(what, fn, ms = 30000) {
+  const end = Date.now() + ms; let last;
+  while (Date.now() < end) { try { if (await fn()) return; } catch (e) { last = e; } await sleep(200); }
+  throw new Error(`${what} not ready after ${ms}ms${last ? `: ${last.message}` : ""} (see: verify.mjs logs)`);
+}
+const get = (u, o = {}) => fetch(u, { signal: AbortSignal.timeout(10000), ...o });
+
+async function up() {
+  const old = readState();
+  if (old) fail(`instance "${RUN}" already exists. Use it, run 'down', or pick another VERIFY_RUN.`);
+  for (const b of ["bun", "initdb", "postgres", "psql"]) { try { execFileSync("which", [b]); } catch { fail(`${b} is not on PATH`); } }
+  for (const d of [BACKEND, FRONTEND]) if (!fs.existsSync(path.join(d, "node_modules"))) fail(`run 'bun install' in ${d}`);
+  const { chromium } = await import("playwright-core").catch(() => fail(`run: bun install --cwd ${SKILL}`));
+  fs.mkdirSync(DIR, { recursive: true });
+  const ports = {}; for (const k of ["postgres", "stubs", "backend", "frontend", "browser"]) ports[k] = await freePort();
+  const st = {
+    run: RUN, ports, procs: {}, at: Date.now(),
+    app: `http://localhost:${ports.frontend}`, api: `http://127.0.0.1:${ports.backend}`, stub: `http://127.0.0.1:${ports.stubs}`,
+    db: `postgresql://verify@127.0.0.1:${ports.postgres}/postgres`,
+  };
+  const save = () => fs.writeFileSync(STATE, JSON.stringify(st, null, 2));
+  save();
+  const start = (name, cmd, args, cwd, env = {}) => {
+    const fd = fs.openSync(path.join(DIR, `${name}.log`), "a");
+    const c = spawn(cmd, args, { cwd, env: { ...process.env, ...env }, detached: true, stdio: ["ignore", fd, fd] });
+    c.on("error", e => console.error(`${name}: ${e.message}`)); c.unref();
+    st.procs[name] = { pid: c.pid, started: startedAt(c.pid) }; save();
+  };
+  try {
+    const data = path.join(DIR, "pgdata");
+    execFileSync("initdb", ["-D", data, "-U", "verify", "-A", "trust", "-E", "UTF8", "--locale=C"], { stdio: "pipe" });
+    start("postgres", "postgres", ["-D", data, "-p", String(ports.postgres), "-c", "listen_addresses=127.0.0.1", "-c", "unix_socket_directories="], DIR, { LC_ALL: "C" });
+    await until("postgres", () => execFileSync("psql", ["-X", st.db, "-c", "select 1"], { stdio: "pipe" }));
+
+    // Every variable in backend/.env is overridden and dotenv is pointed at nothing: real credentials never load.
+    const env = {
+      DOTENV_CONFIG_PATH: "/dev/null", DATABASE_URL: st.db, DIRECT_URL: st.db,
+      SUPABASE_URL: st.stub, SUPABASE_URL_SECRET: "stub", TAVILY_API_KEY: "tvly-stub", AI_GATEWAY_API_KEY: "stub",
+      GITHUB_OAUTH_CLIENT_ID: "stub", GITHUB_OAUTH_CLIENT_SECRET: "stub",
+      SUPABASE_WEBHOOK_SECRET: WEBHOOK_SECRET, VERIFY_STUB_URL: st.stub, VERIFY_BACKEND_PORT: String(ports.backend),
+    };
+    const prisma = (...a) => execFileSync("bun", ["--bun", "run", "prisma", ...a], { cwd: BACKEND, env: { ...process.env, ...env }, stdio: "pipe" });
+    if (!fs.existsSync(path.join(BACKEND, "generated/prisma/client.ts"))) prisma("generate");
+    prisma("migrate", "deploy");
+    psql(st, seedSql());
+
+    start("stubs", process.execPath, [path.join(SCRIPTS, "stubs.mjs")], DIR, { STUB_PORT: String(ports.stubs), BACKEND_PORT: String(ports.backend), WEBHOOK_SECRET });
+    await until("stubs", async () => (await get(`${st.stub}/health`)).ok);
+    start("backend", "bun", ["--preload", path.join(SCRIPTS, "backend-preload.ts"), "index.ts"], BACKEND, env);
+    await until("backend", async () => (await get(`${st.api}/conversations`)).status === 403);
+
+    const bunfig = path.join(DIR, "bunfig.toml");
+    fs.writeFileSync(bunfig, `[serve.static]\nplugins = ["bun-plugin-tailwind", ${JSON.stringify(path.join(SCRIPTS, "frontend-plugin.ts"))}]\nenv = "BUN_PUBLIC_*"\n`);
+    start("frontend", "bun", [`--config=${bunfig}`, "--hot", "src/index.tsx"], FRONTEND, {
+      PORT: String(ports.frontend), BUN_PUBLIC_SUPABASE_URL: st.stub, BUN_PUBLIC_SUPABASE_PUBLISHABLE_KEY: "stub", VERIFY_BACKEND_URL: st.api,
+    });
+    await until("frontend bundle", async () => (await bundle(st)).includes(st.api), 60000);
+
+    const exe = [chromium.executablePath(), "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome", "/usr/bin/google-chrome", "/usr/bin/chromium"].find(p => fs.existsSync(p));
+    if (!exe) throw new Error("no Chromium or Chrome found. Run: npx playwright@1.58.2 install chromium");
+    start("browser", exe, [
+      "--headless=new", `--remote-debugging-port=${ports.browser}`, `--user-data-dir=${path.join(DIR, "profile")}`,
+      "--no-first-run", "--no-default-browser-check", "--window-size=1280,800",
+      "--host-resolver-rules=MAP * ~NOTFOUND , EXCLUDE 127.0.0.1 , EXCLUDE localhost", "about:blank",
+    ], DIR);
+    await until("browser", async () => (await get(`http://127.0.0.1:${ports.browser}/json/version`)).ok);
+  } catch (e) {
+    console.error(String(e.stderr ?? "") + e.message);
+    console.error(`Startup failed. Logs: ${DIR}. Run 'verify.mjs down' before retrying.`);
+    process.exit(1);
+  }
+  console.log(`READY ${st.app}  (run "${RUN}")`);
+}
+
+// The JS the browser would load, so we can tell which backend it talks to.
+async function bundle(st) {
+  const html = await (await get(st.app)).text();
+  const srcs = [...html.matchAll(/<script[^>]+src="([^"]+)"/g)].map(m => m[1]);
+  return (await Promise.all(srcs.map(async s => (await get(new URL(s, st.app))).text()))).join("\n");
+}
+
+async function doctor() {
+  const st = need(); let bad = 0;
+  const check = async (name, fn) => {
+    try { const r = await fn(); if (r === false) throw new Error("check failed"); console.log(`ok    ${name}`); }
+    catch (e) { bad++; console.log(`FAIL  ${name}: ${e.message.split("\n")[0]}`); }
+  };
+  for (const n of ["postgres", "stubs", "backend", "frontend", "browser"]) await check(`${n} is running and owns port ${st.ports[n]}`, () => {
+    if (!st.procs[n] || !ours(st.procs[n])) throw new Error("process is gone");
+    const pids = execFileSync("lsof", ["-nP", "-t", `-iTCP:${st.ports[n]}`, "-sTCP:LISTEN"], { encoding: "utf8" }).trim().split("\n");
+    if (!pids.includes(String(st.procs[n].pid))) throw new Error(`port is owned by pid ${pids}`);
+  });
+  await check("database has the seeded user", () => psql(st, `select email from "User"`).includes(USERS.google.email));
+  await check("backend rejects a request with no token", async () => (await get(`${st.api}/conversations`)).status === 403);
+  await check("frontend bundle uses the local backend, not production", async () => { const b = await bundle(st); return b.includes(st.api) && !b.includes("onrender.com\""); });
+  await check("backend source is unchanged since launch (it does not hot reload)", () => {
+    const newer = fs.readdirSync(BACKEND).filter(f => f.endsWith(".ts") && fs.statSync(path.join(BACKEND, f)).mtimeMs > st.at);
+    if (newer.length) throw new Error(`${newer.join(", ")} changed: run down, then up`);
+  });
+  console.log(bad ? `NOT HEALTHY (${bad} failed)` : `HEALTHY ${st.app}`);
+  process.exit(bad ? 1 : 0);
+}
+
+async function down() {
+  const st = readState();
+  if (!st) return console.log(`nothing to stop for "${RUN}"`);
+  for (const n of ["browser", "frontend", "backend", "stubs", "postgres"]) {
+    const p = st.procs[n]; if (!p || !ours(p)) continue;
+    const sig = s => { try { process.kill(n === "postgres" ? p.pid : -p.pid, s); } catch {} };
+    sig(n === "postgres" ? "SIGINT" : "SIGTERM");
+    for (let i = 0; i < 50 && alive(p.pid); i++) await sleep(100);
+    if (alive(p.pid)) { sig("SIGKILL"); await sleep(200); }
+    if (alive(p.pid)) fail(`${n} (pid ${p.pid}) did not stop; scratch kept at ${DIR}`);
+  }
+  fs.rmSync(DIR, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+  console.log(`stopped "${RUN}". Evidence kept in ${EVIDENCE}`);
+}
+
+async function drive(cmd, a) {
+  const st = need();
+  const { chromium } = await import("playwright-core");
+  const browser = await chromium.connectOverCDP(`http://127.0.0.1:${st.ports.browser}`);
+  const page = browser.contexts()[0].pages()[0];
+  page.setDefaultTimeout(10000);
+  const loc = () => page.locator(a[0] ?? fail(`${cmd} needs a selector`)).first();
+  try {
+    switch (cmd) {
+      case "goto": await page.goto(new URL(a[0] ?? "/", st.app).href); break;
+      case "click": await loc().click(); break;
+      case "hover": await loc().hover(); break;
+      case "fill": await loc().fill(a[1] ?? ""); break;
+      case "press": await page.keyboard.press(a[0]); break;
+      case "expect": await loc().waitFor({ state: "visible", timeout: Number(a[1] ?? 10000) }); break;
+      case "gone": await page.locator(a[0]).first().waitFor({ state: "hidden", timeout: Number(a[1] ?? 10000) }); break;
+      case "text": console.log(await loc().innerText()); return;
+      case "url": console.log(page.url()); return;
+      case "proof": {
+        if (!/^[\w-]+$/.test(a[0] ?? "")) fail("proof needs a simple name");
+        fs.mkdirSync(EVIDENCE, { recursive: true });
+        const f = path.join(EVIDENCE, a[0]);
+        fs.writeFileSync(`${f}.aria.txt`, `url: ${page.url()}\nat: ${new Date().toISOString()}\n\n${await page.locator("body").ariaSnapshot()}\n`);
+        await page.screenshot({ path: `${f}.png` });
+        console.log(`${f}.png\n${f}.aria.txt`); return;
+      }
+    }
+    console.log(`ok ${cmd} ${a.join(" ")} -> ${page.url()}`);
+  } catch (e) { console.error(`FAIL ${cmd} ${a.join(" ")}: ${e.message.split("\n")[0]} (at ${page.url()})`); process.exitCode = 1; }
+  finally { await browser.close(); } // CDP: disconnects only, the browser stays up
+}
+
+const [cmd, ...args] = process.argv.slice(2);
+if (cmd === "up") await up();
+else if (cmd === "doctor") await doctor();
+else if (cmd === "down") await down();
+else if (cmd === "sql") { const st = need(); try { console.log(psql(st, args.join(" "))); } catch { process.exit(1); } }
+else if (cmd === "logs") {
+  need(); if (!["stubs", "backend", "frontend", "postgres", "browser"].includes(args[0])) fail("logs needs a service name");
+  console.log(fs.readFileSync(path.join(DIR, `${args[0]}.log`), "utf8").split("\n").slice(-Number(args[1] ?? 40)).join("\n"));
+}
+else if (["goto", "click", "hover", "fill", "press", "expect", "gone", "text", "url", "proof"].includes(cmd)) await drive(cmd, args);
+else { console.log(HELP); process.exit(cmd ? 1 : 0); }
