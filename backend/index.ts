@@ -4,7 +4,8 @@ import { middleware, webhookAuth } from "./middleware";
 import cors from "cors";
 import { supabase } from "./client";
 import { prisma } from "./db";
-import { answer, parseAnswer, type AnswerEvent } from "./answer";
+import type { Message, MessageStatus } from "./generated/prisma/client";
+import { answer, ANSWER_FAILED, parseAnswer, replay, type AnswerEvent } from "./answer";
 import { log } from "node:console";
 // import { z } from "zod";
 // import { prisma } from "./db";
@@ -66,82 +67,87 @@ app.get('/conversation/:conversationId', middleware, async (req, res) => {
     }
     const messages = conversation.messages.map((message) => {
         if (message.role !== "Assistant") return message;
-        const { text, followUps } = parseAnswer(message.content);
-        return { ...message, content: text, followUps };
+        const failed = message.status === "Failed";
+        const { text, followUps } = parseAnswer(message.content, !failed);
+        return { ...message, content: text, followUps, ...(failed && { error: ANSWER_FAILED }) };
     });
     res.json({ conversation: { ...conversation, messages } });
 })
-app.post("/purplexity_ask", middleware, async (req, res) => {
-    const { query, conversationId } = req.body ?? {};
-    if (typeof query !== "string" || typeof conversationId !== "string") {
-        return res.status(400).json({ error: "query and conversationId must be strings" });
+// The follow_up path is for tabs still running the frontend that had separate paths. Those send no questionId.
+app.post(["/purplexity_ask", "/purplexity_ask/follow_up"], middleware, async (req, res) => {
+    const { query, conversationId, questionId = crypto.randomUUID() } = req.body ?? {};
+    if (typeof query !== "string" || typeof conversationId !== "string" || typeof questionId !== "string") {
+        return res.status(400).json({ error: "query, conversationId and questionId must be strings" });
     }
     const userId = req.userId;
-    await sendEvents(res, answer({
+    const conversation = await prisma.conversation.findUnique({
+        where: { id: conversationId },
+        include: { messages: { orderBy: { id: "asc" } } },
+    });
+    if (conversation && conversation.userId !== userId) {
+        return res.status(404).json({ error: "Conversation not found" });
+    }
+    const messages = conversation?.messages ?? [];
+
+    // The browser can lose the connection after the answer was saved, and then ask again.
+    const saved = messages.find((m) => m.questionId === questionId && m.role === "Assistant" && m.status === "Completed");
+    await sendEvents(res, saved ? replay(saved.content) : answer({
         query,
-        history: [],
-        save: (content) => saveNewConversation({ conversationId, userId, query, content }),
+        history: answeredBefore(messages, questionId),
+        save: (content, status) => saveTurn({ conversationId, userId, questionId, query, content, status }),
     }));
 });
 
-app.post('/purplexity_ask/follow_up', middleware, async (req, res) => {
-    const { query, conversationId } = req.body ?? {};
-    if (typeof query !== "string" || typeof conversationId !== "string") {
-        return res.status(400).json({ error: "query and conversationId must be strings" });
-    }
-    const convo = await prisma.conversation.findFirst({
-        where: {
-            userId: req.userId,
-            id: conversationId
-        },
-        include: {
-            messages: { orderBy: { id: 'asc' } }
-        }
-    })
-    if (!convo) {
-        return res.status(404).json({ error: "Conversation not found" });
-    }
-    await sendEvents(res, answer({
-        query,
-        history: convo.messages,
-        save: (content) => prisma.message.createMany({
-            data: [
-                { role: "User", content: query, conversationId },
-                { role: "Assistant", content, conversationId },
-            ],
-        }),
-    }));
-})
+// The questions before this one that were answered, each followed by its answer.
+function answeredBefore(messages: Message[], questionId: string): Message[] {
+    const asked = messages.findIndex((m) => m.questionId === questionId);
+    const earlier = asked === -1 ? messages : messages.slice(0, asked);
+    return earlier.flatMap((question, i) => {
+        if (question.role !== "User") return [];
+        // Messages saved before questionId existed are paired by position. Some never got an answer.
+        const reply = question.questionId
+            ? messages.find((m) => m.questionId === question.questionId && m.role === "Assistant")
+            : earlier[i + 1];
+        const answered = reply?.role === "Assistant" && reply.status === "Completed" && reply.content.trim();
+        return answered ? [question, reply] : [];
+    });
+}
 
-async function sendEvents(res: express.Response, events: AsyncIterable<AnswerEvent>) {
+async function sendEvents(res: express.Response, events: Iterable<AnswerEvent> | AsyncIterable<AnswerEvent>) {
     res.header('Cache-Control', 'no-cache');
     res.header('Content-Type', 'text/event-stream');
-    for await (const event of events) res.write(`data: ${JSON.stringify(event)}\n\n`);
+    res.flushHeaders();
+    // Lets the browser tell a slow answer from a lost connection.
+    const ping = setInterval(() => res.write(": ping\n\n"), 10_000);
+    try {
+        for await (const event of events) res.write(`data: ${JSON.stringify(event)}\n\n`);
+    } finally {
+        clearInterval(ping);
+    }
     res.end();
 }
 
-async function saveNewConversation({ conversationId, userId, query, content }: {
-    conversationId: string; userId: string; query: string; content: string;
+// Safe to repeat: replaces a failed answer in place, and never changes a completed one.
+async function saveTurn({ conversationId, userId, questionId, query, content, status }: {
+    conversationId: string; userId: string; questionId: string; query: string; content: string; status: MessageStatus;
 }) {
     const title = query.length > 60 ? query.slice(0, 60) + "..." : query;
     const slug = title.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/(^-|-$)+/g, "");
-    try {
-        await prisma.conversation.create({
-            data: {
-                id: conversationId,
-                title,
-                slug,
-                userId,
-                messages: { create: [{ role: "User", content: query }, { role: "Assistant", content }] },
-            },
+    await prisma.$transaction(async (tx) => {
+        await tx.conversation.createMany({ data: { id: conversationId, title, slug, userId }, skipDuplicates: true });
+        await tx.conversation.findFirstOrThrow({ where: { id: conversationId, userId } });
+        await tx.message.createMany({
+            data: [
+                { role: "User", content: query, conversationId, questionId },
+                { role: "Assistant", content, status, conversationId, questionId },
+            ],
+            skipDuplicates: true,
         });
-    } catch (error) {
-        // A page refresh sends the same question again. The copy that finished first is already saved.
-        const saved = await prisma.conversation.findFirst({
-            where: { id: conversationId, userId, messages: { some: { role: "User", content: query } } },
+        await tx.message.updateMany({
+            where: { conversationId, questionId, role: "Assistant", status: "Failed" },
+            data: { content, status },
         });
-        if (!saved) throw error;
-    }
+    });
 }
 
 app.listen(3001, () => {

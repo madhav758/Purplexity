@@ -18,7 +18,7 @@ Bun auto-loads `.env`, but `index.ts` still calls `import 'dotenv/config'`. Requ
 
 A "Perplexity-clone" backend. `index.ts` holds the Express routes: sign-in, checks, reading and saving conversations. `answer.ts` does the answering and knows nothing about Express.
 
-First questions (`/purplexity_ask`) and follow-ups (`/purplexity_ask/follow_up`) both run `answer()`:
+`POST /purplexity_ask` takes `query`, `conversationId` and `questionId`, for first questions and follow-ups. The conversation is created when its first question is saved. `/purplexity_ask/follow_up` runs the same handler, for tabs still running an older frontend, which send no `questionId`. The handler runs `answer()`:
 
 1. For a follow-up, ask the model to rewrite it as a standalone search query, using the earlier messages.
 2. Call Tavily (`@tavily/core`) with `searchDepth: "advanced"` to gather web results.
@@ -26,13 +26,24 @@ First questions (`/purplexity_ask`) and follow-ups (`/purplexity_ask/follow_up`)
 4. Stream the model's answer via Vercel AI SDK's `streamText` (`ai` package). `model.ts` names the provider (OpenRouter), the model, its privacy rules and its length cap. Every model call uses it.
 5. Save the question and the answer together, then report that it is done.
 
+If a step fails, or nothing arrives for 30 seconds (`ANSWER_STALL_MS`), the question is saved with whatever text arrived and the answer is marked `Failed`.
+
+`questionId` names one question and its answer. Asking again with the same id:
+
+- replaces a failed answer in place, without a second copy of the question
+- sends a completed answer again, without a search or model call
+
+Failed questions are never sent to the model as history.
+
 `answer()` yields typed events, and the route sends each one as `data: <json>` followed by a blank line:
 
 - `text`: the next piece of the answer. Join the pieces.
 - `sources`: the web pages found.
 - `followUps`: suggested questions.
 - `done`: the question and answer are already saved.
-- `error`: a plain sentence for the user. It replaces `done`, and nothing is saved. The cause is logged.
+- `error`: a plain sentence for the user. It replaces `done`. The cause is only logged.
+
+A `: ping` comment line is sent every 10 seconds, so the browser can tell a slow answer from a lost connection. The frontend gives up after 30 seconds of silence.
 
 `AnswerEvent` is declared in `answer.ts` and again in `frontend/src/lib/answer.ts`. Change both together.
 
@@ -43,16 +54,18 @@ The system prompt (`prompt.ts`) instructs the model to emit a structured envelop
 <FOLLOW_UPS><question>...</question></FOLLOW_UPS>
 ```
 
-`parseAnswer` in `answer.ts` is the only code that reads these tags. `GET /conversation/:conversationId` uses it too, so clients get clean `content` and a `followUps` list on Assistant messages.
+`parseAnswer` in `answer.ts` is the only code that reads these tags. `GET /conversation/:conversationId` uses it too, so clients get clean `content` and a `followUps` list on Assistant messages. A failed one also has `error`, the sentence to show.
 
 Read messages in `id` order. The two rows of one save can share a `createdAt`.
 
 ## Database (Prisma + Postgres)
 
-- Schema: `prisma/schema.prisma`. Models: `User` → `Conversation` → `Message`. Enums `MessageRole` (User/Assistant) and `AuthProvider` (Github/Google).
+- Schema: `prisma/schema.prisma`. Models: `User` → `Conversation` → `Message`. Enums `MessageRole` (User/Assistant), `MessageStatus` (Completed/Failed) and `AuthProvider` (Github/Google).
 - Generated client output is `./generated/prisma` (not the default `node_modules/.prisma`), and is configured with `runtime = "bun"` + `engineType = "client"` — meaning it uses Prisma's driver-adapter mode, not the binary query engine.
 - The Postgres connection goes through `@prisma/adapter-pg` (`PrismaPg`) in `db.ts`, wired into `PrismaClient({ adapter })`. Import the client from `./db` (which imports from `./generated/prisma/client`), not directly from `@prisma/client`.
 - After editing `schema.prisma`, regenerate with `bun --bun run prisma generate` so `generated/prisma` stays in sync.
+- Apply new migrations with `bun --bun run prisma migrate deploy` before deploying a backend that needs them, and deploy the backend before the frontend. `20270101120000_add_message_status` only adds to existing data, so the previous backend keeps working after it.
+- `Message.status` matters only on Assistant messages. Messages saved before `questionId` existed have none, and are paired by position.
 
 ## Conventions
 

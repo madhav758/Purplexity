@@ -1,6 +1,6 @@
 import { tavily } from "@tavily/core";
 import { generateText, streamText, type ModelMessage } from "ai";
-import type { Message } from "./generated/prisma/client";
+import type { Message, MessageStatus } from "./generated/prisma/client";
 import { model } from "./model";
 import { PROMPT_TEMPLATE, SYSTEM_PROMPT } from "./prompt";
 import { PROMPT_TEMPLATE_FOLLOWUP, SYSTEM_PROMPT_FOLLOWUP } from "./prompt_followup";
@@ -13,6 +13,11 @@ export type AnswerEvent =
     | { type: "followUps"; questions: string[] }
     | { type: "done" }
     | { type: "error"; message: string };
+
+export const ANSWER_FAILED = "Something went wrong while answering. Please try again.";
+
+// The longest wait for the search, the search rewrite, and each piece of the model's answer.
+const STALL_MS = Number(process.env.ANSWER_STALL_MS ?? 30_000);
 
 type History = Pick<Message, "role" | "content">[];
 
@@ -38,15 +43,34 @@ function withoutPartialTag(text: string) {
     return ["</ANSWER>", "<FOLLOW_UPS>"].some((tag) => tag.startsWith(tail)) ? text.slice(0, start) : text;
 }
 
-// Answers a question from a web search. `save` gets the model's raw output and finishes before "done" is sent.
+// The events for an answer that is already saved.
+export function replay(content: string): AnswerEvent[] {
+    const { text, followUps } = parseAnswer(content);
+    return [
+        { type: "text", text },
+        { type: "sources", sources: [] },
+        { type: "followUps", questions: followUps },
+        { type: "done" },
+    ];
+}
+
+// Answers a question from a web search. `save` gets the model's raw output, even after a failure,
+// and finishes before "done" or "error" is sent.
 export async function* answer({ query, history, save }: {
     query: string;
     history: History;
-    save: (content: string) => Promise<unknown>;
+    save: (content: string, status: MessageStatus) => Promise<unknown>;
 }): AsyncGenerator<AnswerEvent> {
+    let content = "";
+    const stalled = new AbortController();
+    let stallTimer: NodeJS.Timeout | undefined;
     try {
         const searchQuery = history.length ? await rewriteForSearch(query, history) : query;
-        const { results } = await client.search(searchQuery, { searchDepth: "advanced" });
+        const { results } = await Promise.race([
+            client.search(searchQuery, { searchDepth: "advanced", timeout: STALL_MS / 1000 }),
+            // Tavily's own timeout starts again with every byte it receives.
+            Bun.sleep(STALL_MS).then(() => { throw new Error(`Search took longer than ${STALL_MS} ms`); }),
+        ]);
 
         const prompt = PROMPT_TEMPLATE
             .replace("{{WEB_SEARCH_RESULTS}}", JSON.stringify(results))
@@ -55,17 +79,21 @@ export async function* answer({ query, history, save }: {
             ...history.map(({ role, content }) => ({ role: role === "User" ? "user" as const : "assistant" as const, content })),
             { role: "user", content: prompt },
         ];
+        // Not the SDK's `chunkMs`, which only starts counting after the first chunk.
+        stallTimer = setTimeout(() => stalled.abort(), STALL_MS);
         const { fullStream } = streamText({
             model,
             system: SYSTEM_PROMPT,
             messages,
+            abortSignal: stalled.signal,
             onError() {}, // logged below; the default also logs the whole prompt
         });
 
-        let content = "";
         let sent = 0;
         for await (const part of fullStream) {
+            stallTimer.refresh();
             if (part.type === "error") throw part.error; // textStream would hide this
+            if (part.type === "abort") throw new Error(`The model sent nothing for ${STALL_MS} ms`);
             if (part.type !== "text-delta") continue;
             content += part.text;
             const { text } = parseAnswer(content, false);
@@ -74,15 +102,23 @@ export async function* answer({ query, history, save }: {
         }
 
         const { text, followUps } = parseAnswer(content);
+        if (!text) throw new Error("The model returned no answer");
         if (text.length > sent) yield { type: "text", text: text.slice(sent) };
         yield { type: "sources", sources: results.map(({ url }) => ({ url })) };
         yield { type: "followUps", questions: followUps };
-        await save(content);
+        await save(content, "Completed");
         yield { type: "done" };
     } catch (error) {
         // Only the stack: error objects from the model provider also carry the user's question.
         console.error("Answer failed:", error instanceof Error ? error.stack : error);
-        yield { type: "error", message: "Something went wrong while answering. Please try again." };
+        try {
+            await save(content, "Failed");
+        } catch (saveError) {
+            console.error("Saving the failed answer failed:", saveError instanceof Error ? saveError.stack : saveError);
+        }
+        yield { type: "error", message: ANSWER_FAILED };
+    } finally {
+        clearTimeout(stallTimer);
     }
 }
 
@@ -93,6 +129,7 @@ async function rewriteForSearch(query: string, history: History) {
         prompt: PROMPT_TEMPLATE_FOLLOWUP
             .replace("{{PREVIOUS_CONVERSATION}}", history.map(({ role, content }) => `${role}: ${content}`).join("\n"))
             .replace("{{USER_QUERY}}", query),
+        timeout: STALL_MS,
     });
     return text;
 }
