@@ -89,7 +89,8 @@ async function up(apiOnly) {
       SUPABASE_WEBHOOK_SECRET: WEBHOOK_SECRET, VERIFY_STUB_URL: st.stub, VERIFY_BACKEND_PORT: String(ports.backend),
     };
     const prisma = (...a) => execFileSync("bun", ["--bun", "run", "prisma", ...a], { cwd: BACKEND, env: { ...process.env, ...env }, stdio: "pipe" });
-    prisma("generate");
+    const schema = path.join(BACKEND, "prisma/schema.prisma"), client = path.join(BACKEND, "generated/prisma/client.ts");
+    if (!fs.existsSync(client) || fs.statSync(schema).mtimeMs > fs.statSync(client).mtimeMs) prisma("generate");
     prisma("migrate", "deploy");
     psql(st, seedSql());
 
