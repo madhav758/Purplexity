@@ -131,8 +131,7 @@ function Dashboard() {
     const [user, setUser] = useState<User | null>(null);
     const [conversations, setConversations] = useState<Conversation[] | null>(null);
     const [query, setQuery] = useState("");
-    const questionsLeft = useQuestionsLeft();
-    const noneLeft = questionsLeft?.left === 0;
+    const { questionsLeft, noneLeft, recheck } = useQuestionsLeft();
     const [searchFocused, setSearchFocused] = useState(false);
     const inputRef = useRef<HTMLTextAreaElement>(null);
     const [authLoaded, setAuthLoaded] = useState(false);
@@ -410,6 +409,7 @@ function Dashboard() {
                                     return
                                 }
                                 setSearchFocused(true)
+                                recheck()
                             }
                             }
                             onBlur={() => setSearchFocused(false)}

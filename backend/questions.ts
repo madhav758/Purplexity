@@ -30,14 +30,20 @@ export async function questionsLeft(userId: string, db: Database = prisma) {
     return { left: Math.max(0, QUESTIONS_PER_DAY - asked), limit: QUESTIONS_PER_DAY, resetsAt: end };
 }
 
+type Start =
+    | { status: "started"; askedAt: Date }
+    | { status: "taken" }
+    | { status: "noneLeft"; questionsLeft: Awaited<ReturnType<typeof questionsLeft>> };
+
 // Counts a question before it is answered. "taken" means the same question is running or already answered.
-export async function startQuestion(key: QuestionKey): Promise<{ askedAt: Date } | "taken" | "noneLeft"> {
+export async function startQuestion(key: QuestionKey): Promise<Start> {
     return prisma.$transaction(async (tx) => {
         // One question at a time per user, so several sent at once cannot all take the last place.
         await tx.$executeRaw`SELECT 1 FROM "User" WHERE id = ${key.userId} FOR NO KEY UPDATE`;
         const existing = await tx.askedQuestion.findUnique({ where: { userId_conversationId_questionId: key } });
-        if (existing && isTaken(existing)) return "taken";
-        if ((await questionsLeft(key.userId, tx)).left === 0) return "noneLeft";
+        if (existing && isTaken(existing)) return { status: "taken" };
+        const remaining = await questionsLeft(key.userId, tx);
+        if (remaining.left === 0) return { status: "noneLeft", questionsLeft: remaining };
 
         const askedAt = new Date(Date.now());
         const held = { askedAt, heldUntil: new Date(askedAt.getTime() + HOLD_MS) };
@@ -46,7 +52,7 @@ export async function startQuestion(key: QuestionKey): Promise<{ askedAt: Date }
             create: { ...key, ...held },
             update: held,
         });
-        return { askedAt };
+        return { status: "started", askedAt };
     });
 }
 
@@ -78,8 +84,8 @@ export async function settleQuestion(tx: Database, key: QuestionKey, askedAt: Da
     }
 }
 
-// Resolves once a taken question is no longer running, to whether it was answered.
-export async function questionAnswered(key: QuestionKey): Promise<boolean> {
+// Waits for a taken question to stop running. Resolves to whether it was answered.
+export async function waitUntilAnswered(key: QuestionKey): Promise<boolean> {
     while (true) {
         const question = await prisma.askedQuestion.findUnique({ where: { userId_conversationId_questionId: key } });
         if (!question || !isTaken(question)) return false;

@@ -11,6 +11,8 @@ Everyone can ask 5 questions a day. The user sees how many are left. When none a
 - `limit-refused` explains a question that the backend refused, such as one from a stale tab.
 - `limit-reset` allows questions again after midnight UTC.
 
+- `limit-recheck` notices that questions are available again when the user clicks into the box or returns to the tab.
+
 ## How to get to it (user POV)
 
 - The number is under the search box on `/` and under the follow-up box in a conversation.
@@ -28,9 +30,11 @@ Preconditions: launched with `TZ=Asia/Kolkata verify up`, signed in as the seede
 - **Refused.** `verify goto '/conversation/cccccccc-0000-4000-8000-000000000003?query=sixth'` sends a question without the page's own check. `verify text 'main >> role=alert'` gives the reset time. `verify sql 'select count(*) from "Message"'` is 14: 4 seeded and 10 for the five answers.
 - **Reset.** `verify clock <tomorrow>T00:00:01Z`, `verify click '#btn-retry-0'`, `verify expect '#followup-0-0' 20000`, `verify expect 'text=4 of 5 questions left today'`, `verify proof limit-reset`.
 
+- **Recheck.** Run out again with five questions, then `verify clock` to the day after. The page still says none are left. `verify click '#followup-input'`, then `verify expect 'text=5 of 5 questions left today'` passes without a reload.
+
 ## Gotchas
 
-- `verify clock` moves only the backend. The page reloads the number when a question ends, when it opens, and at the reset time by the browser's own clock.
+- `verify clock` moves only the backend. The page reloads the number when a question ends, when it opens, and at the reset time by the browser's own clock. When none are left, it also does so when the user clicks into the box or returns to the tab.
 - The time's format follows the browser's language, so it can read `5:30 AM` or `05:30`.
 - Retry stays enabled when none are left, because an answer that was already counted can be fetched again.
 - Sending several questions at once, and the same question twice at once, are covered by `bun test` in `backend/`.

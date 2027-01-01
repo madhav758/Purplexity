@@ -6,7 +6,7 @@ import { supabase } from "./client";
 import { prisma } from "./db";
 import type { Message, MessageStatus } from "./generated/prisma/client";
 import { answer, ANSWER_FAILED, parseAnswer, replay, type AnswerEvent } from "./answer";
-import { holdQuestion, questionAnswered, questionsLeft, settleQuestion, startQuestion, type QuestionKey } from "./questions";
+import { holdQuestion, waitUntilAnswered, questionsLeft, settleQuestion, startQuestion, type QuestionKey } from "./questions";
 import { log } from "node:console";
 // import { z } from "zod";
 // import { prisma } from "./db";
@@ -100,10 +100,10 @@ app.post(["/purplexity_ask", "/purplexity_ask/follow_up"], middleware, async (re
 
     const key = { userId, conversationId, questionId };
     const started = await startQuestion(key);
-    if (started === "noneLeft") {
-        return res.status(429).json({ error: "No questions left today", ...await questionsLeft(userId) });
+    if (started.status === "noneLeft") {
+        return res.status(429).json({ error: "No questions left today", ...started.questionsLeft });
     }
-    if (started === "taken") return sendEvents(res, answerToSameQuestion(key));
+    if (started.status === "taken") return sendEvents(res, answerToSameQuestion(key));
 
     const stopHolding = holdQuestion(key, started.askedAt);
     try {
@@ -120,7 +120,7 @@ app.post(["/purplexity_ask", "/purplexity_ask/follow_up"], middleware, async (re
 // For a question sent again while it is still being answered: waits for that answer instead of writing another.
 async function* answerToSameQuestion(key: QuestionKey): AsyncGenerator<AnswerEvent> {
     try {
-        if (await questionAnswered(key)) {
+        if (await waitUntilAnswered(key)) {
             const { conversationId, questionId } = key;
             const { content } = await prisma.message.findFirstOrThrow({ where: { conversationId, questionId, role: "Assistant" } });
             return yield* replay(content);

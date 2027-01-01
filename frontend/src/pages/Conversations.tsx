@@ -135,8 +135,7 @@ function Conversations() {
     const query = searchParams.get("query");
 
     const [turns, setTurns] = useState<Turn[]>([]);
-    const questionsLeft = useQuestionsLeft();
-    const noneLeft = questionsLeft?.left === 0;
+    const { questionsLeft, noneLeft, recheck } = useQuestionsLeft();
     const isAnswering = turns.some(t => t.state.status === "answering");
     const hasLeft = useRef(false);
 
@@ -506,7 +505,7 @@ function Conversations() {
                                 rows={1}
                                 value={followUpInput}
                                 onChange={e => setFollowUpInput(e.target.value)}
-                                onFocus={() => setInputFocused(true)}
+                                onFocus={() => { setInputFocused(true); recheck(); }}
                                 onBlur={() => setInputFocused(false)}
                                 placeholder="Ask a follow-up..."
                                 disabled={isAnswering}

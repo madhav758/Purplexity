@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { callBackend } from "./backend";
 import { createClient } from "./supabase/client";
 
@@ -16,40 +16,48 @@ export const noneLeftMessage = ({ resetsAt }: QuestionsLeft) =>
 
 const supabase = createClient();
 
-// Null until it is known. The backend enforces the limit, so the page works without it.
-export function useQuestionsLeft(): QuestionsLeft | null {
+// `questionsLeft` is null until it is known. The backend enforces the limit, so the page works without it.
+// Call `recheck` when the user is about to ask: a page that says none are left can be out of date.
+export function useQuestionsLeft() {
     const [questionsLeft, setQuestionsLeft] = useState<QuestionsLeft | null>(null);
+    const noneLeft = questionsLeft?.left === 0;
+    const latestCall = useRef(0);
+
+    const load = useCallback(async () => {
+        const call = ++latestCall.current;
+        try {
+            const { data: { session } } = await supabase.auth.getSession();
+            if (!session) return;
+            const response = await callBackend("/questions_left", { headers: { Authorization: session.access_token } });
+            if (!response.ok) throw new Error(`The backend answered ${response.status}`);
+            const loaded = await response.json();
+            if (call === latestCall.current) setQuestionsLeft(loaded);
+        } catch (error) {
+            console.error("Loading the questions left failed:", error);
+        }
+    }, []);
 
     useEffect(() => {
-        let latest = 0;
-        async function load() {
-            const call = ++latest;
-            try {
-                const { data: { session } } = await supabase.auth.getSession();
-                if (!session) return;
-                const response = await callBackend("/questions_left", { headers: { Authorization: session.access_token } });
-                if (!response.ok) throw new Error(`The backend answered ${response.status}`);
-                const loaded = await response.json();
-                if (call === latest) setQuestionsLeft(loaded);
-            } catch (error) {
-                console.error("Loading the questions left failed:", error);
-            }
-        }
         load();
         window.addEventListener(QUESTION_ENDED, load);
-        return () => {
-            latest = -1;
-            window.removeEventListener(QUESTION_ENDED, load);
-        };
-    }, []);
+        return () => window.removeEventListener(QUESTION_ENDED, load);
+    }, [load]);
 
     useEffect(() => {
         if (!questionsLeft) return;
         // The minimum stops constant requests when the user's clock is ahead.
         const wait = Math.max(Date.parse(questionsLeft.resetsAt) - Date.now(), 10_000);
-        const timer = setTimeout(() => window.dispatchEvent(new Event(QUESTION_ENDED)), wait);
+        const timer = setTimeout(load, wait);
         return () => clearTimeout(timer);
-    }, [questionsLeft]);
+    }, [questionsLeft, load]);
 
-    return questionsLeft;
+    // Only when none are left, so that an open tab does not keep waking the backend.
+    const recheck = useCallback(() => { if (noneLeft) load(); }, [noneLeft, load]);
+    useEffect(() => {
+        const onVisible = () => { if (document.visibilityState === "visible") recheck(); };
+        document.addEventListener("visibilitychange", onVisible);
+        return () => document.removeEventListener("visibilitychange", onVisible);
+    }, [recheck]);
+
+    return { questionsLeft, noneLeft, recheck };
 }
