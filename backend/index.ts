@@ -4,7 +4,7 @@ import { SYSTEM_PROMPT, PROMPT_TEMPLATE } from "./prompt";
 import { streamText } from 'ai';
 import { generateText } from 'ai';
 import 'dotenv/config';
-import { middleware } from "./middleware";
+import { middleware, webhookAuth } from "./middleware";
 import cors from "cors";
 import { supabase } from "./client";
 import { prisma } from "./db";
@@ -18,7 +18,7 @@ const app = express()
 
 app.use(express.json());
 app.use(cors());
-app.post("/webhook/user_created", async (req, res) => {
+app.post("/webhook/user_created", webhookAuth, async (req, res) => {
     const payload = req.body;
     console.log(payload)
     if (payload.type == "INSERT") {
@@ -149,6 +149,9 @@ app.post("/purplexity_ask", middleware, async (req, res) => {
 app.post('/purplexity_ask/follow_up', middleware, async (req, res) => {
     // STEP 1 : get the existing chat from the user 
     const { conversationId, query } = req.body;
+    if (typeof conversationId !== "string") {
+        return res.status(400).json({ error: "conversationId must be a string" });
+    }
     const convo = await prisma.conversation.findFirst({
         where: {
             userId: req.userId,
@@ -158,12 +161,15 @@ app.post('/purplexity_ask/follow_up', middleware, async (req, res) => {
             messages: { orderBy: { createdAt: 'asc' } }
         }
     })
+    if (!convo) {
+        return res.status(404).json({ error: "Conversation not found" });
+    }
     // STEP 2  - Forward the full history to the LLM to make a new prompt 
-    const messageHistory = convo?.messages.map((message) =>
+    const messageHistory = convo.messages.map((message) =>
         `${message.role}: ${message.content}`
     ).join("\n")
     const promptFollowUp = PROMPT_TEMPLATE_FOLLOWUP
-        .replace('{{PREVIOUS_CONVERSATION}}', messageHistory ?? "")
+        .replace('{{PREVIOUS_CONVERSATION}}', messageHistory)
         .replace('{{USER_QUERY}}', query)
     const { text: generatedPrompt } = await generateText({
         model: 'openai/gpt-5.5',
@@ -183,10 +189,10 @@ app.post('/purplexity_ask/follow_up', middleware, async (req, res) => {
         .replace("{{USER_QUERY}}", query);
 
     // this edits the message history with roles to pass to the LLM so that it cna do a bette job than just inserting everything in the prompt
-    const formattedMessageHistory = convo?.messages.map(msg => ({
+    const formattedMessageHistory = convo.messages.map(msg => ({
         role: msg.role == "User" ? 'user' as const : 'assistant' as const,
         content: msg.content
-    })) ?? []
+    }))
 
     // STEP 3  - Stream the response
     const result = streamText({
