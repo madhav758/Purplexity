@@ -24,6 +24,8 @@ verify up                                            # about 15 seconds; prints 
 
 Ports are picked at launch. For a second instance side by side, set `VERIFY_RUN=<name>` on every command. Each run has its own ports, database, browser profile and evidence folder. Do not drive a run you did not start.
 
+`verify up --api` starts only the database, stand-ins and backend. The automated tests use it: run `bun test` in `backend/`.
+
 Frontend edits hot reload. Backend edits need `verify down` then `verify up`.
 
 ## Doctor
@@ -32,7 +34,7 @@ Frontend edits hot reload. Backend edits need `verify down` then `verify up`.
 verify doctor
 ```
 
-Read-only. Checks process and port ownership, seed data, backend auth, that the bundle targets the local backend, and that the backend source has not changed since launch. Run it first when anything looks off, then `verify logs <stubs|backend|frontend|postgres|browser>`. Browser console output appears in the `frontend` log.
+Read-only. Needs a full `verify up`, not `--api`. Checks process and port ownership, seed data, backend auth, that the bundle targets the local backend, and that the backend source has not changed since launch. Run it first when anything looks off, then `verify logs <stubs|backend|frontend|postgres|browser>`. Browser console output appears in the `frontend` log.
 
 ## Drive
 
@@ -62,7 +64,7 @@ verify sql 'select id, role, content from "Message" order by id'
 - For anything that saves, check the rows with `verify sql` as well as the screen.
 - For a bug fix, show the same steps failing without the fix. Use a scratch copy of the repo, not the user's working tree.
 
-**What is not real.** `scripts/stubs.mjs` stands in for Supabase Auth, Tavily and the Vercel AI Gateway. It proves the app's handling of their responses. It does not prove real OAuth consent screens, search quality, model output, vendor errors, or the production database webhook. Say so in any report. The backend and browser refuse all non-local hosts.
+**What is not real.** `scripts/stubs.mjs` stands in for Supabase Auth, Tavily and OpenRouter. It proves the app's handling of their responses. It does not prove real OAuth consent screens, search quality, model output, vendor errors, or the production database webhook. Say so in any report. The backend and browser refuse all non-local hosts.
 
 To slow or speed up streaming, set `STUB_CHUNK_MS` (default 150) on `verify up`.
 

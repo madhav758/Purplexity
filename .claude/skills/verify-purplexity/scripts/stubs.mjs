@@ -1,4 +1,4 @@
-// Local stand-ins for the three external services: Supabase Auth, Tavily, Vercel AI Gateway.
+// Local stand-ins for the three external services: Supabase Auth, Tavily, OpenRouter.
 // Env: STUB_PORT, BACKEND_PORT, STUB_CHUNK_MS (delay between streamed chunks).
 import http from "node:http";
 import { randomUUID } from "node:crypto";
@@ -23,11 +23,8 @@ function session(u) {
   return { access_token, refresh_token, token_type: "bearer", expires_in: 3600, expires_at: now + 3600, user: userJson(u) };
 }
 const sleep = ms => new Promise(r => setTimeout(r, ms));
-const usage = {
-  inputTokens: { total: 1, noCache: 1, cacheRead: 0, cacheWrite: 0 },
-  outputTokens: { total: 1, text: 1, reasoning: 0 },
-};
-const finishReason = { unified: "stop", raw: "stop" };
+const usage = { prompt_tokens: 1, completion_tokens: 1, total_tokens: 2 };
+const modelRequests = [];
 
 http.createServer(async (req, res) => {
   const url = new URL(req.url, `http://127.0.0.1:${STUB_PORT}`);
@@ -85,24 +82,28 @@ http.createServer(async (req, res) => {
         })),
       });
 
-    // --- Vercel AI Gateway ---
-    case "/v3/ai/language-model": {
-      const last = body.prompt.filter(m => m.role === "user").at(-1);
-      const text = last.content.map(p => p.text ?? "").join("");
-      const query = text.split("##USER_QUERY").at(-1).trim();
-      const turns = body.prompt.filter(m => m.role !== "system").length;
-      if (req.headers["ai-language-model-streaming"] !== "true")
-        return json(200, { content: [{ type: "text", text: `rewritten: ${query}` }], finishReason, usage, warnings: [] });
+    // --- OpenRouter ---
+    case "/api/v1/chat/completions": {
+      modelRequests.push(body);
+      const text = m => typeof m.content === "string" ? m.content : m.content.map(p => p.text ?? "").join("");
+      const query = text(body.messages.filter(m => m.role === "user").at(-1)).split("##USER_QUERY").at(-1).trim();
+      const turns = body.messages.filter(m => m.role !== "system").length;
+      const base = { id: `gen-${randomUUID()}`, created: Math.floor(Date.now() / 1000), model: body.model, provider: "Stub" };
+      if (!body.stream)
+        return json(200, { ...base, object: "chat.completion", usage, choices: [{ index: 0, finish_reason: "stop", message: { role: "assistant", content: `rewritten: ${query}` } }] });
       const answer = `<ANSWER>\nSTUB-ANSWER to "${query}" with **bold text**.\n- history turns: ${turns}\n- end of answer\n</ANSWER>\n\n<FOLLOW_UPS>\n<question>Tell me more about ${query}</question>\n<question>Who disagrees about ${query}</question>\n</FOLLOW_UPS>`;
       res.writeHead(200, { "content-type": "text/event-stream" });
-      const part = o => res.write(`data: ${JSON.stringify(o)}\n\n`);
-      part({ type: "stream-start", warnings: [] });
-      part({ type: "text-start", id: "0" });
-      for (const delta of answer.match(/[\s\S]{1,12}/g)) { part({ type: "text-delta", id: "0", delta }); await sleep(CHUNK_MS); }
-      part({ type: "text-end", id: "0" });
-      part({ type: "finish", finishReason, usage });
+      const chunk = o => res.write(`data: ${JSON.stringify({ ...base, object: "chat.completion.chunk", ...o })}\n\n`);
+      for (const content of answer.match(/[\s\S]{1,12}/g)) {
+        chunk({ choices: [{ index: 0, delta: { role: "assistant", content }, finish_reason: null }] });
+        await sleep(CHUNK_MS);
+      }
+      chunk({ choices: [{ index: 0, delta: { role: "assistant", content: "" }, finish_reason: "stop" }] });
+      chunk({ choices: [], usage });
       res.write("data: [DONE]\n\n"); return res.end();
     }
+    // For tests: every request the backend sent to OpenRouter.
+    case "/model-requests": return json(200, modelRequests);
   }
   console.log(`UNHANDLED ${req.method} ${url.pathname}`);
   json(501, { error: `stub has no handler for ${url.pathname}` });
