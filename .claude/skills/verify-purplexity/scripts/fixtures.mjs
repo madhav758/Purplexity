@@ -4,6 +4,8 @@ export const USERS = {
   github: { id: "22222222-2222-4222-8222-222222222222", email: "newcomer@verify.test", name: "New Comer", provider: "github" },
 };
 
+export const FAIL_MARKER = "FAIL-MODEL";
+
 const reply = (answer, followUp) =>
   `<ANSWER>\n${answer}\n</ANSWER>\n\n<FOLLOW_UPS>\n<question>${followUp}</question>\n</FOLLOW_UPS>`;
 

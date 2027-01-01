@@ -4,7 +4,7 @@ import { afterAll, beforeAll, expect, test } from "bun:test";
 import { $ } from "bun";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { CONVERSATIONS } from "../../.claude/skills/verify-purplexity/scripts/fixtures.mjs";
+import { CONVERSATIONS, FAIL_MARKER } from "../../.claude/skills/verify-purplexity/scripts/fixtures.mjs";
 
 const verify = join(import.meta.dir, "../../.claude/skills/verify-purplexity/scripts/verify.mjs");
 const run = `api-test-${process.pid}`;
@@ -16,6 +16,9 @@ const SKY = CONVERSATIONS[0]!.id; // seeded, owned by the Google user
 beforeAll(async () => {
     await $`${verify} up --api`.env(env).quiet();
     ({ api, stub } = await Bun.file(join(tmpdir(), "verify-purplexity", run, "state.json")).json());
+    // Slow saves down, so that an answer reported as done before it is saved is always caught.
+    await $`${verify} sql ${`CREATE FUNCTION slow_save() RETURNS trigger LANGUAGE plpgsql AS 'BEGIN PERFORM pg_sleep(0.2); RETURN NULL; END';
+        CREATE TRIGGER slow_save BEFORE INSERT ON "Message" FOR EACH STATEMENT EXECUTE FUNCTION slow_save();`}`.env(env).quiet();
 }, 60_000);
 
 afterAll(async () => {
@@ -37,21 +40,35 @@ function post(path: string, token: string, body: object) {
     });
 }
 
+type Message = { role: string; content: string; followUps?: string[] };
+
 async function messagesIn(conversationId: string, token: string) {
     const response = await fetch(`${api}/conversation/${conversationId}`, { headers: { Authorization: token } });
     if (!response.ok) return [];
-    const { conversation } = (await response.json()) as { conversation: { messages: { role: string; content: string }[] } };
-    return conversation.messages;
+    return ((await response.json()) as { conversation: { messages: Message[] } }).conversation.messages;
 }
 
-// Answers are saved just after the response ends.
-async function savedMessages(conversationId: string, token: string, count: number) {
-    for (let i = 0; i < 50; i++) {
-        const messages = await messagesIn(conversationId, token);
-        if (messages.length >= count) return messages;
-        await Bun.sleep(50);
+type Event = { type: string; text?: string; sources?: object[]; questions?: string[]; message?: string };
+
+async function ask(path: string, token: string, body: { query: string; conversationId: string }) {
+    const response = await post(path, token, body);
+    expect(response.status).toBe(200);
+    const events: Event[] = [];
+    let savedAtDone: Message[] = [];
+    const decoder = new TextDecoder();
+    let buffer = "";
+    for await (const chunk of response.body!) {
+        buffer += decoder.decode(chunk, { stream: true });
+        const parts = buffer.split("\n\n");
+        buffer = parts.pop()!;
+        for (const part of parts) {
+            const event = JSON.parse(part.replace(/^data: /, "")) as Event;
+            events.push(event);
+            if (event.type === "done") savedAtDone = await messagesIn(body.conversationId, token);
+        }
     }
-    throw new Error(`conversation ${conversationId} never reached ${count} messages`);
+    const texts = events.filter((e) => e.type === "text").map((e) => e.text!);
+    return { events, savedAtDone, texts, rest: events.slice(texts.length) };
 }
 
 async function modelRequests() {
@@ -59,50 +76,102 @@ async function modelRequests() {
     return (await response.json()) as { model: string; provider: object; max_tokens: number }[];
 }
 
-async function readChunks(response: Response) {
-    const chunks: string[] = [];
-    const decoder = new TextDecoder();
-    for await (const chunk of response.body!) chunks.push(decoder.decode(chunk, { stream: true }));
-    return chunks;
-}
+const answerTo = (query: string, turns: number) =>
+    `STUB-ANSWER to "${query}" with **bold text**.\n- history turns: ${turns}\n- end of answer`;
+const followUpsTo = (query: string) => [`Tell me more about ${query}`, `Who disagrees about ${query}`];
+const afterText = (query: string) => [
+    { type: "sources", sources: [{ url: "https://www.example.com/one" }, { url: "https://docs.example.org/two" }] },
+    { type: "followUps", questions: followUpsTo(query) },
+    { type: "done" },
+];
 
-const SOURCES = '[{"url":"https://www.example.com/one"},{"url":"https://docs.example.org/two"}]';
-
-test("a signed-in user gets an answer with sources and suggested follow-ups", async () => {
+test("a first question streams clean text, then sources and follow-ups, and is saved before done", async () => {
     const token = await signIn("google");
+    const query = "is a < b";
 
-    const conversationId = crypto.randomUUID();
-    const response = await post("/purplexity_ask", token, { query: "why do cats purr", conversationId });
-    const chunks = await readChunks(response);
-    const body = chunks.join("");
+    const { texts, rest, savedAtDone } = await ask("/purplexity_ask", token, { query, conversationId: crypto.randomUUID() });
 
-    expect(response.status).toBe(200);
-    expect(body).toContain('STUB-ANSWER to "why do cats purr"');
-    expect(body).toContain("<question>Tell me more about why do cats purr</question>");
-    expect(body).toContain(SOURCES);
-    expect(chunks.length).toBeGreaterThan(3); // arrives in pieces, not all at once
-
-    const messages = await savedMessages(conversationId, token, 2);
-    expect(messages.map((m) => m.role)).toEqual(["User", "Assistant"]);
+    expect(texts.length).toBeGreaterThan(3);
+    expect(texts.join("")).toBe(answerTo(query, 1));
+    expect(rest).toEqual(afterText(query));
+    expect(savedAtDone).toMatchObject([
+        { role: "User", content: query },
+        { role: "Assistant", content: answerTo(query, 1), followUps: followUpsTo(query) },
+    ]);
 });
 
-test("a follow-up is answered using the earlier messages and is saved", async () => {
+test("a follow-up uses the earlier messages, sends the same events and is saved before done", async () => {
     const token = await signIn("google");
+    const query = "and at sunset";
 
-    const response = await post("/purplexity_ask/follow_up", token, { query: "and at sunset", conversationId: SKY });
-    const chunks = await readChunks(response);
-    const body = chunks.join("");
+    const { texts, rest, savedAtDone } = await ask("/purplexity_ask/follow_up", token, { query, conversationId: SKY });
 
-    expect(response.status).toBe(200);
-    expect(body).toContain('STUB-ANSWER to "and at sunset"');
-    expect(body).toContain("<question>Tell me more about and at sunset</question>");
-    expect(body).toContain(SOURCES);
-    expect(chunks.length).toBeGreaterThan(3);
-    expect(body).toContain("history turns: 3"); // two seeded messages plus this question
+    expect(texts.length).toBeGreaterThan(3);
+    expect(texts.join("")).toBe(answerTo(query, 3)); // two seeded messages plus this question
+    expect(rest).toEqual(afterText(query));
+    expect(savedAtDone.map((m) => m.role)).toEqual(["User", "Assistant", "User", "Assistant"]);
+    expect(savedAtDone.slice(2)).toMatchObject([
+        { content: query },
+        { content: answerTo(query, 3), followUps: followUpsTo(query) },
+    ]);
+});
 
-    const messages = await savedMessages(SKY, token, 4);
-    expect(messages.map((m) => m.role)).toEqual(["User", "Assistant", "User", "Assistant"]);
-    expect(messages[2]!.content).toBe("and at sunset");
+test("a conversation saved in the old format is returned without tags", async () => {
+    const messages = await messagesIn(SKY, await signIn("google"));
+
+    expect(messages.slice(0, 2)).toMatchObject([
+        { role: "User", content: "Why is the sky blue?" },
+        { role: "Assistant", content: "ALPHA-ANSWER: Rayleigh scattering.", followUps: ["Why are sunsets red?"] },
+    ]);
+});
+
+test("the same question sent twice at once finishes both times and is saved once", async () => {
+    const token = await signIn("google");
+    const body = { query: "why do we yawn", conversationId: crypto.randomUUID() };
+
+    const answers = await Promise.all([ask("/purplexity_ask", token, body), ask("/purplexity_ask", token, body)]);
+
+    for (const { rest } of answers) expect(rest).toEqual(afterText(body.query));
+    expect((await messagesIn(body.conversationId, token)).map((m) => m.role)).toEqual(["User", "Assistant"]);
+});
+
+test("a question is never reported as saved when its id belongs to another conversation", async () => {
+    const owner = await signIn("google");
+    const before = await messagesIn(SKY, owner);
+
+    const intruder = await ask("/purplexity_ask", await signIn("github"), { query: "Why is the sky blue?", conversationId: SKY });
+    const reused = await ask("/purplexity_ask", owner, { query: "something else", conversationId: SKY });
+
+    for (const { events } of [intruder, reused]) {
+        expect(events.at(-1)!.type).toBe("error");
+        expect(events.map((e) => e.type)).not.toContain("done");
+    }
+    expect(await messagesIn(SKY, owner)).toEqual(before);
+});
+
+test("a model failure sends one plain error, never done, and saves nothing", async () => {
+    const token = await signIn("google");
+    const before = await messagesIn(SKY, token);
+    const conversationId = crypto.randomUUID();
+    const query = `please ${FAIL_MARKER}`;
+
+    const first = await ask("/purplexity_ask", token, { query, conversationId });
+    const followUp = await ask("/purplexity_ask/follow_up", token, { query, conversationId: SKY });
+
+    for (const { events } of [first, followUp]) {
+        expect(events).toEqual([{ type: "error", message: expect.any(String) }]);
+        expect(events[0]!.message).not.toMatch(/stub|credits|402|openrouter/i);
+    }
+    expect(await messagesIn(conversationId, token)).toEqual([]);
+    expect(await messagesIn(SKY, token)).toEqual(before);
+});
+
+test("a question or conversation id that is not a string is refused", async () => {
+    const token = await signIn("google");
+    for (const path of ["/purplexity_ask", "/purplexity_ask/follow_up"]) {
+        expect((await post(path, token, { query: { a: 1 }, conversationId: SKY })).status).toBe(400);
+        expect((await post(path, token, { query: "hello" })).status).toBe(400);
+    }
 });
 
 test("a user cannot add a follow-up to another user's conversation", async () => {

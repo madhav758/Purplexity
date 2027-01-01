@@ -11,6 +11,7 @@ import { createClient } from "@/lib/supabase/client";
 import type { User } from "@supabase/supabase-js";
 import { useNavigate } from "react-router-dom";
 import axios from "axios";
+import { CONVERSATION_SAVED } from "@/lib/answer";
 import { BACKEND_URL } from "config";
 
 const supabase = createClient();
@@ -181,6 +182,8 @@ function Dashboard() {
             }
         }
         getExistingConversations();
+        window.addEventListener(CONVERSATION_SAVED, getExistingConversations);
+        return () => window.removeEventListener(CONVERSATION_SAVED, getExistingConversations);
     }, [user]);
 
 
