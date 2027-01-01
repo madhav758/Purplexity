@@ -34,6 +34,6 @@ Preconditions: signed in as the seeded user, baseline data, on `/`.
 - Nothing else may ask a question between `verify fail` and the question you want to fail.
 - Pausing the backend also uses up its own 30-second limit. Without the longer `ANSWER_STALL_MS` it marks the answer as failed when it resumes, and the retry asks the model again.
 - Always `kill -CONT` the backend, including after a failed step. `verify down` waits 5 seconds and then force-kills a paused process.
-- A page that gets no response at all waits 90 seconds, because a sleeping backend is slow to wake. Once the response has started, it waits 30 seconds.
+- The 30-second limit only starts once the response has started. Before that, see [Sleeping backend](./sleeping-backend.md).
 - An answer sent again after a lost connection has no sources, because they are not saved.
 - The technical cause is in `verify logs backend`, and must not appear on the page.

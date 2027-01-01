@@ -29,6 +29,10 @@ Pages live in `src/pages/`. There is currently one page: `src/pages/Auth.tsx`, w
 - **Icons**: `lucide-react`.
 - **Environment variables**: Prefix with `BUN_PUBLIC_` to expose to the browser (enforced by `bunfig.toml`). Bun loads `.env` automatically — no dotenv needed.
 
+## Calling the backend
+
+Use `callBackend()` from `src/lib/backend.ts`, not `fetch` or axios. The host puts an idle backend to sleep, and `callBackend` wakes it, shows the notice and sends the request again. Requests must therefore be safe to repeat.
+
 ## Supabase
 
 Auth is wired through `@supabase/supabase-js`. The client is instantiated inline in `src/pages/Auth.tsx` using:

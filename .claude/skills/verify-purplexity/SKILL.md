@@ -1,6 +1,6 @@
 ---
 name: verify-purplexity
-description: Drives the real Purplexity web app (React frontend, Express backend, Postgres) in an isolated local instance and captures proof. Use to verify or reproduce UI or backend behavior, such as sign-in, asking a question, streaming answers, follow-ups, failed answers and retries, and switching conversations, or before claiming a change works.
+description: Drives the real Purplexity web app (React frontend, Express backend, Postgres) in an isolated local instance and captures proof. Use to verify or reproduce UI or backend behavior, such as sign-in, asking a question, streaming answers, follow-ups, failed answers and retries, a sleeping backend, and switching conversations, or before claiming a change works.
 ---
 
 # Verify Purplexity
@@ -72,6 +72,8 @@ To make an answer fail, run `verify fail <kind>` just before asking. Only the ne
 - `model`: the next model call is refused before any text. In a follow-up, that call is the search rewrite.
 - `midway`: the model sends some text, then an error.
 - `stall`: the model sends some text, then nothing. The backend gives up after 30 seconds. Set `ANSWER_STALL_MS` on `verify up` to shorten that.
+
+To act like a host that put the backend to sleep, run `verify sleep <ms>`. Every backend request is refused for that long, and the browser sees a network error.
 
 To slow or speed up streaming, set `STUB_CHUNK_MS` (default 150) on `verify up`.
 

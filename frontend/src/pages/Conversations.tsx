@@ -1,10 +1,9 @@
 
 import { createClient } from '@/lib/supabase/client';
 import { askQuestion, CONVERSATION_SAVED, newTurn, SIGNED_OUT, turnsFrom, type Turn } from '@/lib/answer';
-import { BACKEND_URL } from 'config';
+import { callBackend } from '@/lib/backend';
 import React, { useEffect, useRef, useState } from 'react'
 import { useNavigate, useParams, useSearchParams } from 'react-router-dom'
-import axios from 'axios';
 
 const Supabase = createClient();
 
@@ -177,25 +176,22 @@ function Conversations() {
             console.error("No active session found");
             return;
         }
-        axios.get(`${BACKEND_URL}/conversation/${conversationId}`, {
-            headers: {
-                'Authorization': jwt,
-            }
-        }).then((response) => {
-            const saved = turnsFrom(response.data.conversation.messages);
+        try {
+            const response = await callBackend(`/conversation/${conversationId}`, { headers: { Authorization: jwt } });
+            if (!response.ok) throw new Error(`The backend answered ${response.status}`);
+            const saved = turnsFrom((await response.json()).conversation.messages);
             // Keeps a question asked before the history arrived.
             setTurns(prev => [...saved.filter(s => !prev.some(t => t.id === s.id)), ...prev]);
-        })
-            .catch((error) => {
-                console.log("AXIOS ERROR: ", error);
-            })
+        } catch (error) {
+            console.error("Loading the conversation failed:", error);
+        }
     }
 
     // ── UI-only state (does not touch original logic above) ───────────────────
     const [followUpInput, setFollowUpInput] = useState("");
     const [inputFocused, setInputFocused] = useState(false);
     const [userEmail, setUserEmail] = useState("");
-    const [sidebarConversations, setSidebarConversations] = useState<SidebarConversation[]>([]);
+    const [sidebarConversations, setSidebarConversations] = useState<SidebarConversation[] | null>(null);
     const inputRef = useRef<HTMLTextAreaElement>(null);
     const bottomRef = useRef<HTMLDivElement>(null);
 
@@ -208,8 +204,8 @@ function Conversations() {
             const jwt = session?.access_token;
             if (!jwt) return;
             try {
-                const res = await axios.get(`${BACKEND_URL}/conversations`, { headers: { Authorization: jwt } });
-                if (res.data.conversations) setSidebarConversations(res.data.conversations);
+                const res = await callBackend("/conversations", { headers: { Authorization: jwt } });
+                if (res.ok) setSidebarConversations((await res.json()).conversations);
             } catch { /* silent */ }
         }
         loadSidebar();
@@ -329,10 +325,10 @@ function Conversations() {
                 <p className="px-5 mb-2 text-xs font-semibold uppercase tracking-widest" style={{ color: "hsl(240 5% 40%)" }}>History</p>
 
                 <div className="flex-1 overflow-y-auto px-3 pb-3" style={{ scrollbarWidth: "none" }}>
-                    {sidebarConversations.length === 0 ? (
+                    {sidebarConversations?.length === 0 ? (
                         <p className="px-2 py-3 text-xs" style={{ color: "hsl(240 5% 38%)" }}>No conversations yet.</p>
                     ) : (
-                        sidebarConversations.map(conv => {
+                        sidebarConversations?.map(conv => {
                             const isActive = conv.id === conversationId;
                             return (
                                 <button
