@@ -2,7 +2,7 @@
 // Env: STUB_PORT, BACKEND_PORT, STUB_CHUNK_MS (delay between streamed chunks).
 import http from "node:http";
 import { randomUUID } from "node:crypto";
-import { USERS } from "./fixtures.mjs";
+import { FAIL_MARKER, USERS } from "./fixtures.mjs";
 
 const { STUB_PORT, BACKEND_PORT, WEBHOOK_SECRET } = process.env;
 const CHUNK_MS = Number(process.env.STUB_CHUNK_MS ?? 150);
@@ -87,6 +87,7 @@ http.createServer(async (req, res) => {
       modelRequests.push(body);
       const text = m => typeof m.content === "string" ? m.content : m.content.map(p => p.text ?? "").join("");
       const query = text(body.messages.filter(m => m.role === "user").at(-1)).split("##USER_QUERY").at(-1).trim();
+      if (query.includes(FAIL_MARKER)) return json(402, { error: { code: 402, message: "stub: insufficient credits" } });
       const turns = body.messages.filter(m => m.role !== "system").length;
       const base = { id: `gen-${randomUUID()}`, created: Math.floor(Date.now() / 1000), model: body.model, provider: "Stub" };
       if (!body.stream)

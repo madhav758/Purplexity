@@ -1,5 +1,6 @@
 
 import { createClient } from '@/lib/supabase/client';
+import { askQuestion, CONVERSATION_SAVED } from '@/lib/answer';
 import { BACKEND_URL } from 'config';
 import React, { useEffect, useRef, useState } from 'react'
 import { useNavigate, useParams, useSearchParams } from 'react-router-dom'
@@ -120,16 +121,6 @@ function getHostname(url: string) {
     try { return new URL(url).hostname.replace(/^www\./, ''); }
     catch { return url; }
 }
-//extract answers and follwup from XML 
-function extractAnswer(content: string): string {
-    const match = content.match(/<ANSWER>([\s\S]*?)<\/ANSWER>/i);
-    return match ? (match[1] ?? "").trim() : content.replace(/<\/?ANSWER>/gi, '').trim();
-}
-
-function extractFollowUps(content: string): string[] {
-    const matches = [...content.matchAll(/<question>([\s\S]*?)<\/question>/g)];
-    return matches.map(m => (m[1] ?? "").trim());
-}
 // ─── UI-only types ────────────────────────────────────────────────────────────
 type FollowUpTurn = {
     role: "User" | "Assistant";
@@ -155,7 +146,6 @@ function Conversations() {
     const [capturedQuery] = useState<string | null>(query);
 
 
-    const [streamText, setStreamText] = useState<String>("");
     const [answer, setAnswer] = useState<string>("");
     const [sources, setSources] = useState<{ url: string }[]>([]);// Array of source objects
     const [followUps, setFollowUps] = useState<string[]>([]);       // Array of follow-up question strings
@@ -165,22 +155,25 @@ function Conversations() {
         content: string;
         role: "User" | "Assistant";
         createdAt: string;
+        followUps?: string[];                                       // Assistant messages only
     }[]>([]);
 
     const [isStreaming, setIsStreaming] = useState<boolean>(false);  // To show a loading spinner
 
     //2. send the query to to the start stream to strean the response
     useEffect(() => {
+        let left = false;
         if (query) {
-            startStream(query)
+            startStream(query, () => left)
         }
         else {
             loadHistory();
         }
+        return () => { left = true; };
     }, [conversationId])
     // 3. write the logoc for the startStream function 
 
-    async function startStream(query: String) {
+    async function startStream(query: string, hasLeft: () => boolean) {
         //3.1 get the access token and do a fetch to teh /purplexity_ask endpoint send the token as header
         // and the query and conversationId as the body to the backend
         const { data: { session }, error } = await Supabase.auth.getSession()
@@ -190,60 +183,21 @@ function Conversations() {
             return;
         }
 
+        // React StrictMode mounts twice in development. Only the second mount sends.
+        if (hasLeft()) return;
+
+        setIsStreaming(true);
         try {
-            const response = await fetch(`${BACKEND_URL}/purplexity_ask`, {
-                method: "POST",
-                headers: {
-                    'Authorization': jwt,
-                    'Content-Type': 'application/json'
-                },
-                body: JSON.stringify({
-                    query: query,
-                    conversationId: conversationId,
-                }),
-            })
-            if (!response.ok) {
-                throw new Error(`Response status: ${response.status}`);
-            }
-            //stream the response form the backend 
-            const reader = response.body?.getReader();
-            console.log(reader);
-            if (!reader) return;
-            // textDecoder logic 
-            const decoder = new TextDecoder();
-            let accumulatedResponse = "";
-            setIsStreaming(true);
-            while (true) {
-                const { value, done } = await reader?.read();
-                if (done) break;
-                if (value) {
-                    const chunk = decoder.decode(value, { stream: !done });
-                    accumulatedResponse += chunk;
-                    // const liveText = accumulatedResponse.match(/<ANSWER>([\.\s\S]*?)(<\/ANSWER>|$)/)?.[1]?.trim() ?? accumulatedResponse;
-                    // setStreamText(accumulatedResponse);// slow 
-                    // Cancel the previously scheduled frame (if the chunk arrived before
-                    // the browser had a chance to paint) then schedule a new one.
-                    // This means setStreamText fires at most once per screen refresh (~60fps)
-                    // instead of once per chunk (potentially 100+/sec).
-                    cancelAnimationFrame(rafId.current);
-                    rafId.current = requestAnimationFrame(() => {
-                        setStreamText(accumulatedResponse);
-                    });
-                }
-            }
-            const answer = accumulatedResponse.match(/<ANSWER>([\s\S]*?)<\/ANSWER>/i)?.[1]?.trim() ?? accumulatedResponse;
-            const sourcesRaw = accumulatedResponse.match(/<SOURCES>([\s\S]*?)<\/SOURCES>/i)?.[1]?.trim();
-            const sources = sourcesRaw ? JSON.parse(sourcesRaw) : [];
-            const followUps = [...accumulatedResponse.matchAll(/<question>([\s\S]*?)<\/question>/g)].map(m => m[1] ?? "");
-            setAnswer(answer);
-            setSources(sources);
-            setFollowUps(followUps);
-            setIsStreaming(false);
-            navigate(`/conversation/${conversationId}`, { replace: true })
-
-
+            // Not aborted when the user leaves: the answer still finishes and is saved.
+            const result = await askQuestion({ path: "/purplexity_ask", token: jwt, query, conversationId, onText: setAnswer });
+            setAnswer(result.text);
+            setSources(result.sources);
+            setFollowUps(result.followUps);
+            if (!hasLeft()) navigate(`/conversation/${conversationId}`, { replace: true })
         } catch (error: any) {
             console.error(error.message);
+        } finally {
+            setIsStreaming(false);
         }
     }
     async function loadHistory() {
@@ -274,7 +228,6 @@ function Conversations() {
     const [followUpTurns, setFollowUpTurns] = useState<FollowUpTurn[]>([]);
     const inputRef = useRef<HTMLTextAreaElement>(null);
     const bottomRef = useRef<HTMLDivElement>(null);
-    const rafId = useRef<number>(0); // holds the pending rAF id so we can cancel it before scheduling a new one
 
     // Load user email + sidebar conversation list for the sidebar
     useEffect(() => {
@@ -290,12 +243,14 @@ function Conversations() {
             } catch { /* silent */ }
         }
         loadSidebar();
+        window.addEventListener(CONVERSATION_SAVED, loadSidebar);
+        return () => window.removeEventListener(CONVERSATION_SAVED, loadSidebar);
     }, [conversationId]);
 
     // Auto-scroll to bottom when new content arrives
     useEffect(() => {
         bottomRef.current?.scrollIntoView({ behavior: "smooth" });
-    }, [streamText, answer, followUpTurns, messages]);
+    }, [answer, followUpTurns, messages]);
 
     // Follow-up stream handler — hits /purplexity_ask/follow_up
     async function startFollowUpStream(q: string) {
@@ -311,45 +266,21 @@ function Conversations() {
             { role: "Assistant", content: "", sources: [], followUps: [], streaming: true },
         ]);
 
+        const updateAnswer = (changes: Partial<FollowUpTurn>) => setFollowUpTurns(prev => {
+            const next = [...prev];
+            next[next.length - 1] = { ...next[next.length - 1], ...changes } as FollowUpTurn;
+            return next;
+        });
+
         try {
-            const response = await fetch(`${BACKEND_URL}/purplexity_ask/follow_up`, {
-                method: "POST",
-                headers: { 'Authorization': jwt, 'Content-Type': 'application/json' },
-                body: JSON.stringify({ query: q, conversationId }),
+            const { text, sources, followUps } = await askQuestion({
+                path: "/purplexity_ask/follow_up", token: jwt, query: q, conversationId,
+                onText: content => updateAnswer({ content }),
             });
-            if (!response.ok) throw new Error(`Status: ${response.status}`);
-            const reader = response.body?.getReader();
-            if (!reader) return;
-            const decoder = new TextDecoder();
-            let accumulated = "";
-            while (true) {
-                const { value, done } = await reader.read();
-                if (done) break;
-                if (value) {
-                    accumulated += decoder.decode(value, { stream: true });
-                    const liveText = accumulated.match(/<ANSWER>([\.\s\S]*?)(<\/ANSWER>|$)/i)?.[1]?.trim() ?? accumulated;
-                    // Same rAF throttle — cancel the pending frame and reschedule.
-                    cancelAnimationFrame(rafId.current);
-                    rafId.current = requestAnimationFrame(() => {
-                        setFollowUpTurns(prev => {
-                            const next = [...prev];
-                            next[next.length - 1] = { ...next[next.length - 1], content: liveText } as FollowUpTurn;
-                            return next;
-                        });
-                    });
-                }
-            }
-            const parsedAnswer = accumulated.match(/<ANSWER>([\s\S]*?)<\/ANSWER>/i)?.[1]?.trim() ?? accumulated;
-            const sourcesRaw = accumulated.match(/<SOURCES>([\s\S]*?)<\/SOURCES>/i)?.[1]?.trim();
-            const parsedSources = sourcesRaw ? JSON.parse(sourcesRaw) : [];
-            const parsedFollowUps = [...accumulated.matchAll(/<question>([\s\S]*?)<\/question>/g)].map(m => (m[1] ?? "").trim());
-            setFollowUpTurns(prev => {
-                const next = [...prev];
-                next[next.length - 1] = { role: "Assistant", content: parsedAnswer, sources: parsedSources, followUps: parsedFollowUps, streaming: false };
-                return next;
-            });
+            updateAnswer({ content: text, sources, followUps, streaming: false });
         } catch (err: any) {
             console.error("followUp error:", err.message);
+            updateAnswer({ streaming: false });
         }
     }
 
@@ -362,13 +293,6 @@ function Conversations() {
     const anyFollowUpStreaming = followUpTurns.some(t => t.streaming);
     const isAnythingStreaming = isStreaming || anyFollowUpStreaming;
     const lastFollowUpAssistantIdx = followUpTurns.map(t => t.role).lastIndexOf("Assistant");
-
-
-    // During streaming: extract whatever has arrived inside <ANSWER> tags for live display.
-    // After streaming: use the already-parsed `answer` state (which has no XML tags).
-    const liveAnswer = isStreaming
-        ? (String(streamText).match(/<ANSWER>([\s\S]*?)(<\/ANSWER>|$)/i)?.[1]?.trim() ?? String(streamText))
-        : answer;
 
     // Simple markdown → JSX renderer (bold, italic, inline code, headings, bullets)
     function renderMarkdown(text: string): React.ReactNode {
@@ -538,7 +462,7 @@ function Conversations() {
                                 </div>
 
                                 {/* Assistant answer bubble */}
-                                {(isStreaming || streamText || answer) && (
+                                {(isStreaming || answer) && (
                                     <div className="flex items-start gap-3">
                                         <PurplexityAvatar />
                                         <div className="flex flex-col gap-3" style={{ maxWidth: "calc(100% - 42px)" }}>
@@ -552,9 +476,9 @@ function Conversations() {
                                                     boxShadow: "0 4px 24px rgba(0,0,0,0.25)",
                                                 }}>
                                                 <p style={{ margin: 0 }}>
-                                                    {isStreaming && !liveAnswer
+                                                    {isStreaming && !answer
                                                         ? <TypingDots />
-                                                        : <>{renderMarkdown(liveAnswer)}{isStreaming && <StreamingCursor />}</>}
+                                                        : <>{renderMarkdown(answer)}{isStreaming && <StreamingCursor />}</>}
                                                 </p>
 
                                                 {/* Sources after answer */}
@@ -609,8 +533,7 @@ function Conversations() {
                         {!capturedQuery && messages.map((msg, idx) => {
                             const isAssistant = msg.role === "Assistant";
                             const isLastMessage = idx === messages.length - 1;
-                            const cleanContent = isAssistant ? extractAnswer(msg.content) : msg.content;
-                            const msgFollowUps = (isAssistant && isLastMessage) ? extractFollowUps(msg.content) : [];
+                            const msgFollowUps = (isAssistant && isLastMessage) ? msg.followUps ?? [] : [];
 
                             return msg.role === "User" ? (
                                 <div key={idx} className="flex justify-end">
@@ -638,7 +561,7 @@ function Conversations() {
                                                 color: "hsl(0 0% 88%)",
                                                 boxShadow: "0 4px 24px rgba(0,0,0,0.25)",
                                             }}>
-                                            <p style={{ margin: 0 }}>{renderMarkdown(cleanContent)}</p>
+                                            <p style={{ margin: 0 }}>{renderMarkdown(msg.content)}</p>
                                         </div>
                                         {msgFollowUps.length > 0 && (
                                             <div className="flex flex-col" style={{ gap: "2px" }}>

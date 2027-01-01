@@ -16,26 +16,36 @@ Bun auto-loads `.env`, but `index.ts` still calls `import 'dotenv/config'`. Requ
 
 ## Architecture
 
-A "Perplexity-clone" backend. Single-file Express app (`index.ts`) that orchestrates web-search-augmented LLM responses and streams them back as SSE-flavored chunks.
+A "Perplexity-clone" backend. `index.ts` holds the Express routes: sign-in, checks, reading and saving conversations. `answer.ts` does the answering and knows nothing about Express.
 
-The core `/purplexity_ask` flow:
+First questions (`/purplexity_ask`) and follow-ups (`/purplexity_ask/follow_up`) both run `answer()`:
 
-1. Take `query` from the request body.
+1. For a follow-up, ask the model to rewrite it as a standalone search query, using the earlier messages.
 2. Call Tavily (`@tavily/core`) with `searchDepth: "advanced"` to gather web results.
-3. Inject results + query into `PROMPT_TEMPLATE` from `prompt.ts`.
-4. Stream the LLM response via Vercel AI SDK's `streamText` (`ai` package). `model.ts` names the provider (OpenRouter), the model, its privacy rules and its length cap. Every model call uses it.
-5. After the model stream ends, append a `<SOURCES>...</SOURCES>` block containing the result URLs and close the connection.
+3. Inject results + query into `PROMPT_TEMPLATE` from `prompt.ts`, after the earlier messages.
+4. Stream the model's answer via Vercel AI SDK's `streamText` (`ai` package). `model.ts` names the provider (OpenRouter), the model, its privacy rules and its length cap. Every model call uses it.
+5. Save the question and the answer together, then report that it is done.
 
-The system prompt (`prompt.ts`) instructs the model to emit a structured envelope:
+`answer()` yields typed events, and the route sends each one as `data: <json>` followed by a blank line:
+
+- `text`: the next piece of the answer. Join the pieces.
+- `sources`: the web pages found.
+- `followUps`: suggested questions.
+- `done`: the question and answer are already saved.
+- `error`: a plain sentence for the user. It replaces `done`, and nothing is saved. The cause is logged.
+
+`AnswerEvent` is declared in `answer.ts` and again in `frontend/src/lib/answer.ts`. Change both together.
+
+The system prompt (`prompt.ts`) instructs the model to emit a structured envelope, and messages are saved in this form:
 
 ```
 <ANSWER>...</ANSWER>
 <FOLLOW_UPS><question>...</question></FOLLOW_UPS>
 ```
 
-Clients are expected to parse these tags out of the stream alongside the appended `<SOURCES>` block.
+`parseAnswer` in `answer.ts` is the only code that reads these tags. `GET /conversation/:conversationId` uses it too, so clients get clean `content` and a `followUps` list on Assistant messages.
 
-Several routes are scaffolded but unimplemented: `/signup`, `/signin`, `/conversations`, `/conversation/:conversationId`, `/purplexity_ask/follow_up`. The follow-up route is meant to forward full chat history to the LLM (see inline TODO comments).
+Read messages in `id` order. The two rows of one save can share a `createdAt`.
 
 ## Database (Prisma + Postgres)
 
