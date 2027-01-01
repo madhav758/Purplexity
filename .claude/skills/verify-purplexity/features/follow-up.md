@@ -27,5 +27,5 @@ Preconditions: signed in as the seeded user, baseline data. Open a conversation 
 ## Gotchas
 
 - The first follow-up's suggestions are `#followup-1-<n>`, the second's `#followup-3-<n>`. Wait for the right one.
-- If the request fails, the typing dots stay and the box stays disabled. Check `verify logs backend`.
+- To make an answer fail, put `FAIL-MODEL` in the question. The typing dots go away and the box unlocks, but no error is shown. Nothing is saved. The cause is in `verify logs backend`.
 - A reopened conversation shows no sources, because they are not saved.
