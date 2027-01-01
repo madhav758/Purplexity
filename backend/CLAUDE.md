@@ -16,7 +16,7 @@ Bun auto-loads `.env`, but `index.ts` still calls `import 'dotenv/config'`. Requ
 
 ## Architecture
 
-A "Perplexity-clone" backend. `index.ts` holds the Express routes: sign-in, checks, reading and saving conversations. `answer.ts` does the answering and knows nothing about Express.
+A "Perplexity-clone" backend. `index.ts` holds the Express routes: sign-in, checks, reading and saving conversations. `answer.ts` does the answering and knows nothing about Express. `questions.ts` counts questions against the daily limit.
 
 `POST /purplexity_ask` takes `query`, `conversationId` and `questionId`, for first questions and follow-ups. The conversation is created when its first question is saved. `/purplexity_ask/follow_up` runs the same handler, for tabs still running an older frontend, which send no `questionId`. The handler runs `answer()`:
 
@@ -32,6 +32,14 @@ If a step fails, or nothing arrives for 30 seconds (`ANSWER_STALL_MS`), the ques
 
 - replaces a failed answer in place, without a second copy of the question
 - sends a completed answer again, without a search or model call
+- waits for an answer that is still running, then sends that one
+
+Each user can ask `QUESTIONS_PER_DAY` questions, set in `questions.ts`. Days start at midnight UTC. Over the limit, the handler answers 429 before any search or model call. `GET /questions_left` returns `left`, `limit` and `resetsAt`, and the 429 body has them too.
+
+- A question counts from when it starts. A row lock on the user stops several sent at once from going over.
+- Completing an answer keeps its `AskedQuestion` row, and failing deletes it, in the transaction that saves the message.
+- While an answer runs, its row is held for 30 seconds at a time. After a crash the hold runs out, and the question stops counting.
+- Use `Date.now()` for the limit, not `new Date()`. Tests move only `Date.now()`.
 
 Failed questions are never sent to the model as history.
 
@@ -60,11 +68,11 @@ Read messages in `id` order. The two rows of one save can share a `createdAt`.
 
 ## Database (Prisma + Postgres)
 
-- Schema: `prisma/schema.prisma`. Models: `User` → `Conversation` → `Message`. Enums `MessageRole` (User/Assistant), `MessageStatus` (Completed/Failed) and `AuthProvider` (Github/Google).
+- Schema: `prisma/schema.prisma`. Models: `User` → `Conversation` → `Message`, and `User` → `AskedQuestion`. Enums `MessageRole` (User/Assistant), `MessageStatus` (Completed/Failed) and `AuthProvider` (Github/Google).
 - Generated client output is `./generated/prisma` (not the default `node_modules/.prisma`), and is configured with `runtime = "bun"` + `engineType = "client"` — meaning it uses Prisma's driver-adapter mode, not the binary query engine.
 - The Postgres connection goes through `@prisma/adapter-pg` (`PrismaPg`) in `db.ts`, wired into `PrismaClient({ adapter })`. Import the client from `./db` (which imports from `./generated/prisma/client`), not directly from `@prisma/client`.
 - After editing `schema.prisma`, regenerate with `bun --bun run prisma generate` so `generated/prisma` stays in sync.
-- Apply new migrations with `bun --bun run prisma migrate deploy` before deploying a backend that needs them, and deploy the backend before the frontend. `20270101120000_add_message_status` only adds to existing data, so the previous backend keeps working after it.
+- Apply new migrations with `bun --bun run prisma migrate deploy` before deploying a backend that needs them, and deploy the backend before the frontend. `20270101120000_add_message_status` and `20270101180000_add_asked_question` only add to existing data, so the previous backend keeps working after them.
 - `Message.status` matters only on Assistant messages. Messages saved before `questionId` existed have none, and are paired by position.
 
 ## Conventions

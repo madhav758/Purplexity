@@ -24,6 +24,7 @@ model User {
 	name            String
   supabaseId     String
   conversations   Conversation[]
+  askedQuestions  AskedQuestion[]
 } 
 
 model Conversation{
@@ -48,6 +49,21 @@ model Message{
   questionId          String?
 
   @@unique([conversationId, questionId, role])
+}
+
+/// One row per question that counts towards the daily limit. A failed answer deletes its row.
+model AskedQuestion{
+  userId          String
+  /// No relation: a new conversation is only saved with its first answer.
+  conversationId  String
+  questionId      String
+  askedAt         DateTime
+  /// Set while the answer is running, and renewed until it ends. Null once answered.
+  heldUntil       DateTime?
+  user            User         @relation(fields:[userId] , references:[id])
+
+  @@id([userId, conversationId, questionId])
+  @@index([userId, askedAt])
 }
 
 enum MessageStatus{

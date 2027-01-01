@@ -2,6 +2,8 @@
 import { createClient } from '@/lib/supabase/client';
 import { askQuestion, CONVERSATION_SAVED, newTurn, SIGNED_OUT, turnsFrom, type Turn } from '@/lib/answer';
 import { callBackend } from '@/lib/backend';
+import { useQuestionsLeft } from '@/lib/questionsLeft';
+import { QuestionsLeftNote } from '@/components/QuestionsLeftNote';
 import React, { useEffect, useRef, useState } from 'react'
 import { useNavigate, useParams, useSearchParams } from 'react-router-dom'
 
@@ -133,6 +135,7 @@ function Conversations() {
     const query = searchParams.get("query");
 
     const [turns, setTurns] = useState<Turn[]>([]);
+    const { questionsLeft, noneLeft, recheck } = useQuestionsLeft();
     const isAnswering = turns.some(t => t.state.status === "answering");
     const hasLeft = useRef(false);
 
@@ -220,7 +223,7 @@ function Conversations() {
     }, [lastTurn]);
 
     function askFollowUp(q: string) {
-        if (!q.trim()) return;
+        if (!q.trim() || noneLeft) return;
         setFollowUpInput("");
         answerTurn(crypto.randomUUID(), q);
     }
@@ -459,7 +462,7 @@ function Conversations() {
                                                     {followUps.map((q, qi) => (
                                                         <button key={qi} id={`followup-${index}-${qi}`}
                                                             onClick={() => askFollowUp(q)}
-                                                            disabled={isAnswering}
+                                                            disabled={isAnswering || noneLeft}
                                                             className="flex items-center gap-2.5 text-left px-3 py-2.5 rounded-xl text-sm transition-all duration-150 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
                                                             style={{ color: "hsl(240 5% 68%)", background: "transparent", border: "1px solid transparent" }}
                                                             onMouseEnter={e => { if (!isAnswering) { e.currentTarget.style.background = "rgba(139,92,246,0.07)"; e.currentTarget.style.borderColor = "rgba(139,92,246,0.15)"; e.currentTarget.style.color = "hsl(270 70% 80%)"; } }}
@@ -502,7 +505,7 @@ function Conversations() {
                                 rows={1}
                                 value={followUpInput}
                                 onChange={e => setFollowUpInput(e.target.value)}
-                                onFocus={() => setInputFocused(true)}
+                                onFocus={() => { setInputFocused(true); recheck(); }}
                                 onBlur={() => setInputFocused(false)}
                                 placeholder="Ask a follow-up..."
                                 disabled={isAnswering}
@@ -517,7 +520,7 @@ function Conversations() {
                             />
                             <button
                                 id="btn-followup-submit"
-                                disabled={!followUpInput.trim() || isAnswering}
+                                disabled={!followUpInput.trim() || isAnswering || noneLeft}
                                 onClick={() => askFollowUp(followUpInput)}
                                 className="absolute right-3 flex items-center justify-center w-9 h-9 rounded-xl transition-all duration-200 cursor-pointer disabled:opacity-30 disabled:cursor-not-allowed"
                                 style={{
@@ -541,6 +544,7 @@ function Conversations() {
                                 <ArrowIcon />
                             </button>
                         </div>
+                        <QuestionsLeftNote questionsLeft={questionsLeft} />
                     </div>
                 </div>
             </main>

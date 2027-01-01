@@ -6,6 +6,7 @@ import { supabase } from "./client";
 import { prisma } from "./db";
 import type { Message, MessageStatus } from "./generated/prisma/client";
 import { answer, ANSWER_FAILED, parseAnswer, replay, type AnswerEvent } from "./answer";
+import { holdQuestion, waitUntilAnswered, questionsLeft, settleQuestion, startQuestion, type QuestionKey } from "./questions";
 import { log } from "node:console";
 // import { z } from "zod";
 // import { prisma } from "./db";
@@ -73,6 +74,10 @@ app.get('/conversation/:conversationId', middleware, async (req, res) => {
     });
     res.json({ conversation: { ...conversation, messages } });
 })
+app.get("/questions_left", middleware, async (req, res) => {
+    res.json(await questionsLeft(req.userId));
+});
+
 // The follow_up path is for tabs still running the frontend that had separate paths. Those send no questionId.
 app.post(["/purplexity_ask", "/purplexity_ask/follow_up"], middleware, async (req, res) => {
     const { query, conversationId, questionId = crypto.randomUUID() } = req.body ?? {};
@@ -91,12 +96,40 @@ app.post(["/purplexity_ask", "/purplexity_ask/follow_up"], middleware, async (re
 
     // The browser can lose the connection after the answer was saved, and then ask again.
     const saved = messages.find((m) => m.questionId === questionId && m.role === "Assistant" && m.status === "Completed");
-    await sendEvents(res, saved ? replay(saved.content) : answer({
-        query,
-        history: answeredBefore(messages, questionId),
-        save: (content, status) => saveTurn({ conversationId, userId, questionId, query, content, status }),
-    }));
+    if (saved) return sendEvents(res, replay(saved.content));
+
+    const key = { userId, conversationId, questionId };
+    const started = await startQuestion(key);
+    if (started.status === "noneLeft") {
+        return res.status(429).json({ error: "No questions left today", ...started.questionsLeft });
+    }
+    if (started.status === "taken") return sendEvents(res, answerToSameQuestion(key));
+
+    const stopHolding = holdQuestion(key, started.askedAt);
+    try {
+        await sendEvents(res, answer({
+            query,
+            history: answeredBefore(messages, questionId),
+            save: (content, status) => saveTurn({ key, askedAt: started.askedAt, query, content, status }),
+        }));
+    } finally {
+        stopHolding();
+    }
 });
+
+// For a question sent again while it is still being answered: waits for that answer instead of writing another.
+async function* answerToSameQuestion(key: QuestionKey): AsyncGenerator<AnswerEvent> {
+    try {
+        if (await waitUntilAnswered(key)) {
+            const { conversationId, questionId } = key;
+            const { content } = await prisma.message.findFirstOrThrow({ where: { conversationId, questionId, role: "Assistant" } });
+            return yield* replay(content);
+        }
+    } catch (error) {
+        console.error("Waiting for the same question failed:", error);
+    }
+    yield { type: "error", message: ANSWER_FAILED };
+}
 
 // The questions before this one that were answered, each followed by its answer.
 function answeredBefore(messages: Message[], questionId: string): Message[] {
@@ -128,9 +161,10 @@ async function sendEvents(res: express.Response, events: Iterable<AnswerEvent> |
 }
 
 // Safe to repeat: replaces a failed answer in place, and never changes a completed one.
-async function saveTurn({ conversationId, userId, questionId, query, content, status }: {
-    conversationId: string; userId: string; questionId: string; query: string; content: string; status: MessageStatus;
+async function saveTurn({ key, askedAt, query, content, status }: {
+    key: QuestionKey; askedAt: Date; query: string; content: string; status: MessageStatus;
 }) {
+    const { conversationId, userId, questionId } = key;
     const title = query.length > 60 ? query.slice(0, 60) + "..." : query;
     const slug = title.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/(^-|-$)+/g, "");
     await prisma.$transaction(async (tx) => {
@@ -147,6 +181,7 @@ async function saveTurn({ conversationId, userId, questionId, query, content, st
             where: { conversationId, questionId, role: "Assistant", status: "Failed" },
             data: { content, status },
         });
+        await settleQuestion(tx, key, askedAt, status === "Completed");
     });
 }
 

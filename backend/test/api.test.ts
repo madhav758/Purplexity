@@ -1,6 +1,6 @@
 // Tests the backend through its HTTP API. The verify-purplexity harness runs the real app with a
 // throwaway Postgres and local stand-ins for OpenRouter, Tavily and Supabase Auth.
-import { afterAll, beforeAll, expect, test } from "bun:test";
+import { afterAll, beforeAll, beforeEach, expect, test } from "bun:test";
 import { $ } from "bun";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -24,6 +24,15 @@ beforeAll(async () => {
 afterAll(async () => {
     await $`${verify} down`.env(env).quiet();
 }, 30_000);
+
+const setClock = (time: string) => $`${verify} clock ${time}`.env(env).quiet();
+
+// Every test gets a day of its own, so questions from other tests never use up its limit.
+const firstDay = Date.parse("2027-02-01T12:00:00Z");
+let testsRun = 0;
+beforeEach(async () => {
+    await setClock(new Date(firstDay + testsRun++ * 24 * 60 * 60 * 1000).toISOString());
+});
 
 async function signIn(provider: "google" | "github"): Promise<string> {
     const redirect = await fetch(`${stub}/auth/v1/authorize?provider=${provider}&redirect_to=http://localhost/`, { redirect: "manual" });
@@ -80,6 +89,15 @@ async function failNext(kind: string) {
     expect((await fetch(`${stub}/fail-next`, { method: "POST", body: JSON.stringify({ kind }) })).status).toBe(200);
 }
 
+async function questionsLeft(token: string) {
+    const response = await fetch(`${api}/questions_left`, { headers: { Authorization: token } });
+    expect(response.status).toBe(200);
+    return (await response.json()) as { left: number; limit: number; resetsAt: string };
+}
+
+const newQuestion = (query: string, conversationId: string = crypto.randomUUID()) =>
+    ({ query, conversationId, questionId: crypto.randomUUID() });
+
 const answerTo = (query: string, turns: number) =>
     `STUB-ANSWER to "${query}" with **bold text**.\n- history turns: ${turns}\n- end of answer`;
 const followUpsTo = (query: string) => [`Tell me more about ${query}`, `Who disagrees about ${query}`];
@@ -129,15 +147,35 @@ test("a conversation saved in the old format is returned without tags, as comple
     ]);
 });
 
-test("the same question sent twice at once finishes both times and is saved once", async () => {
+test("the same question sent twice at once counts once and gives both callers one answer", async () => {
     const token = await signIn("google");
-    const conversationId = crypto.randomUUID();
-    const body = { query: "why do we yawn", conversationId, questionId: conversationId };
+    const body = newQuestion("why do we yawn");
+    const callsBefore = (await modelRequests()).length;
 
     const answers = await Promise.all([ask("/purplexity_ask", token, body), ask("/purplexity_ask", token, body)]);
 
-    for (const { rest } of answers) expect(rest).toEqual(afterText(body.query));
+    for (const { texts, rest } of answers) {
+        expect(texts.join("")).toBe(answerTo(body.query, 1));
+        expect(rest.at(-1)).toEqual({ type: "done" });
+    }
+    expect((await modelRequests()).length).toBe(callsBefore + 1);
     expect((await messagesIn(body.conversationId, token)).map((m) => m.role)).toEqual(["User", "Assistant"]);
+    expect((await questionsLeft(token)).left).toBe(4);
+    await ask("/purplexity_ask", token, body);
+    expect((await questionsLeft(token)).left).toBe(4);
+});
+
+test("the same failing question sent twice at once ends for both callers and does not count", async () => {
+    const token = await signIn("google");
+    const body = newQuestion("why stall twice");
+    const callsBefore = (await modelRequests()).length;
+
+    await failNext("stall");
+    const answers = await Promise.all([ask("/purplexity_ask", token, body), ask("/purplexity_ask", token, body)]);
+
+    for (const { rest } of answers) expect(rest).toEqual([{ type: "error", message: expect.any(String) }]);
+    expect((await modelRequests()).length).toBe(callsBefore + 1);
+    expect((await questionsLeft(token)).left).toBe(5);
 });
 
 for (const { kind, partial } of [
@@ -251,6 +289,90 @@ test("resending an answered question replays the saved answer without a model ca
     ]);
     expect((await modelRequests()).length).toBe(callsBefore);
     expect(await messagesIn(conversationId, token)).toEqual(savedAtDone);
+});
+
+test("first questions and follow-ups count towards 5 a day, and a sixth is refused before any model call", async () => {
+    const token = await signIn("google");
+    await setClock("2027-03-01T22:00:00Z");
+    const resetsAt = "2027-03-02T00:00:00.000Z";
+    expect(await questionsLeft(token)).toEqual({ left: 5, limit: 5, resetsAt });
+
+    const first = newQuestion("first");
+    await ask("/purplexity_ask", token, first);
+    expect((await questionsLeft(token)).left).toBe(4);
+    await ask("/purplexity_ask", token, newQuestion("follow-up", first.conversationId));
+    expect((await questionsLeft(token)).left).toBe(3);
+    await ask("/purplexity_ask/follow_up", token, { query: "from an old tab", conversationId: first.conversationId });
+    await ask("/purplexity_ask", token, newQuestion("fourth"));
+    await ask("/purplexity_ask", token, newQuestion("fifth"));
+    const callsBefore = (await modelRequests()).length;
+    const saved = await messagesIn(first.conversationId, token);
+
+    const refused = await post("/purplexity_ask", token, newQuestion("sixth", first.conversationId));
+
+    expect(refused.status).toBe(429);
+    expect(await refused.json()).toMatchObject({ left: 0, limit: 5, resetsAt });
+    expect(await questionsLeft(token)).toEqual({ left: 0, limit: 5, resetsAt });
+    expect((await modelRequests()).length).toBe(callsBefore);
+    expect(await messagesIn(first.conversationId, token)).toEqual(saved); // still readable, and unchanged
+    expect((await questionsLeft(await signIn("github"))).left).toBe(5);
+});
+
+test("questions sent at once cannot go over the limit", async () => {
+    const token = await signIn("google");
+    const callsBefore = (await modelRequests()).length;
+
+    const responses = await Promise.all(Array.from({ length: 9 }, (_, i) => post("/purplexity_ask", token, newQuestion(`at once ${i}`))));
+    await Promise.all(responses.map((response) => response.text()));
+
+    expect(responses.map((response) => response.status).sort()).toEqual([200, 200, 200, 200, 200, 429, 429, 429, 429]);
+    expect((await modelRequests()).length).toBe(callsBefore + 5);
+    expect((await questionsLeft(token)).left).toBe(0);
+});
+
+test("a failed answer does not count, and its retry counts once", async () => {
+    const token = await signIn("google");
+    for (let i = 0; i < 4; i++) await ask("/purplexity_ask", token, newQuestion(`filler ${i}`));
+    const last = newQuestion("the last one");
+
+    for (const kind of ["search", "midway"]) {
+        await failNext(kind);
+        expect((await ask("/purplexity_ask", token, last)).rest.map((e) => e.type)).toEqual(["error"]);
+        expect((await questionsLeft(token)).left).toBe(1);
+    }
+    expect((await ask("/purplexity_ask", token, last)).rest).toEqual(afterText(last.query));
+    expect((await questionsLeft(token)).left).toBe(0);
+
+    // An answer that was already counted can still be fetched again.
+    expect((await ask("/purplexity_ask", token, last)).texts.join("")).toBe(answerTo(last.query, 1));
+});
+
+test("the count resets at midnight UTC", async () => {
+    const token = await signIn("google");
+    await setClock("2027-04-01T23:50:00Z");
+    for (let i = 0; i < 5; i++) await ask("/purplexity_ask", token, newQuestion(`before midnight ${i}`));
+    expect((await post("/purplexity_ask", token, newQuestion("too early"))).status).toBe(429);
+
+    await setClock("2027-04-02T00:00:00Z");
+
+    expect(await questionsLeft(token)).toEqual({ left: 5, limit: 5, resetsAt: "2027-04-03T00:00:00.000Z" });
+    await ask("/purplexity_ask", token, newQuestion("after midnight"));
+    expect((await questionsLeft(token)).left).toBe(4);
+});
+
+test("a question cut off by a crash stops counting and can be asked again", async () => {
+    const token = await signIn("google");
+    await setClock("2027-04-05T12:00:00Z");
+    const body = newQuestion("cut off");
+    // What a crash leaves behind: a question whose hold is never renewed.
+    await $`${verify} sql ${`INSERT INTO "AskedQuestion" SELECT "userId",'${body.conversationId}','${body.questionId}','2027-04-05 12:00:00','2027-04-05 12:00:30' FROM "Conversation" WHERE id='${SKY}'`}`.env(env).quiet();
+    expect((await questionsLeft(token)).left).toBe(4);
+
+    await setClock("2027-04-05T12:01:00Z");
+
+    expect((await questionsLeft(token)).left).toBe(5);
+    expect((await ask("/purplexity_ask", token, body)).rest).toEqual(afterText(body.query));
+    expect((await questionsLeft(token)).left).toBe(4);
 });
 
 test("a question, conversation id or question id that is not a string is refused", async () => {
