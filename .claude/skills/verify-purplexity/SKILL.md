@@ -70,7 +70,7 @@ verify sql 'select id, role, content from "Message" order by id'
 
 **What is not real.** `scripts/stubs.mjs` stands in for Supabase Auth, Tavily and OpenRouter. It proves the app's handling of their responses. It does not prove real OAuth consent screens, search quality, model output, vendor errors, or the production database webhook. Say so in any report. The backend and browser refuse all non-local hosts.
 
-To make an answer fail, run `verify fail <kind>` just before asking. Only the next matching call misbehaves:
+To make something fail, run `verify fail <kind>` just before doing it. Only the next matching call misbehaves:
 
 - `search`: the search returns an error.
 - `silent-search`: the search never answers.
@@ -79,6 +79,7 @@ To make an answer fail, run `verify fail <kind>` just before asking. Only the ne
 - `midway`: the model sends some text, then an error.
 - `logout`: signing out returns an error.
 - `silent-logout`: signing out never answers.
+- `conversation`: the backend answers 500 when a conversation is opened.
 - `stall`: the model sends some text, then nothing. The backend gives up after 30 seconds. Set `ANSWER_STALL_MS` on `verify up` to shorten that.
 
 To act like a host that put the backend to sleep, run `verify sleep <ms>`. Every backend request is refused for that long, and the browser sees a network error.

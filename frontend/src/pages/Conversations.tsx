@@ -1,13 +1,14 @@
 
 import { createClient } from '@/lib/supabase/client';
-import { askQuestion, requestStop, CONVERSATION_SAVED, newTurn, SIGNED_OUT, turnsFrom, type Source, type Turn } from '@/lib/answer';
+import { askQuestion, requestStop, CONVERSATION_SAVED, newTurn, SIGNED_OUT, type Source, type Turn } from '@/lib/answer';
 import { callBackend } from '@/lib/backend';
+import { loadConversation, type LoadedConversation } from '@/lib/conversation';
 import { signOut } from '@/lib/session';
 import { useQuestionsLeft } from '@/lib/questionsLeft';
 import { QuestionsLeftNote } from '@/components/QuestionsLeftNote';
 import { Square } from 'lucide-react';
 import React, { useEffect, useRef, useState } from 'react'
-import { useNavigate, useParams, useSearchParams } from 'react-router-dom'
+import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom'
 
 const Supabase = createClient();
 
@@ -162,6 +163,45 @@ function renderInline(raw: string, sources: Source[]): React.ReactNode[] {
     return parts;
 }
 
+const ACTION_CLASS = "px-3 py-1.5 rounded-lg text-xs font-medium transition-all duration-150 cursor-pointer hover:brightness-125 disabled:opacity-40 disabled:cursor-not-allowed";
+const ACTION_STYLE = { color: "hsl(0 0% 85%)", background: "rgba(139,92,246,0.10)", border: "1px solid rgba(139,92,246,0.20)", textDecoration: "none" };
+
+type Unloaded = { status: "loading" } | Exclude<LoadedConversation, { status: "loaded" }>;
+
+function WhyBlank({ conversation, onRetry, onNew }: { conversation: Unloaded; onRetry: () => void; onNew: () => void }) {
+    const retry = <button id="btn-retry-conversation" onClick={onRetry} className={ACTION_CLASS} style={ACTION_STYLE}>Retry</button>;
+    // The margin keeps it clear of the "Waking up the server" notice.
+    const row = "mt-12 flex flex-wrap items-center gap-3 text-sm leading-relaxed";
+    const color = "hsl(0 0% 88%)";
+    switch (conversation.status) {
+        case "loading": return (
+            <div id="conversation-loading" className={row} style={{ color }}>
+                <TypingDots />
+                <p style={{ margin: 0 }}>Loading conversation...</p>
+            </div>
+        );
+        case "failed": return (
+            <div id="conversation-failed" className={row} style={{ color }}>
+                <p role="alert" style={{ margin: 0, color: "hsl(0 80% 75%)" }}>{conversation.message}</p>
+                {retry}
+            </div>
+        );
+        case "notFound": return (
+            <div id="conversation-not-found" className={row} style={{ color }}>
+                <p style={{ margin: 0 }}>We could not find this conversation.</p>
+                <button id="btn-new-conversation" onClick={onNew} className={ACTION_CLASS} style={ACTION_STYLE}>Start a new conversation</button>
+            </div>
+        );
+        case "signedOut": return (
+            <div id="conversation-signed-out" className={row} style={{ color }}>
+                <p style={{ margin: 0 }}>{SIGNED_OUT}</p>
+                <Link id="link-sign-in" to="/auth" className={ACTION_CLASS} style={ACTION_STYLE}>Sign in</Link>
+                {retry}
+            </div>
+        );
+    }
+}
+
 // ─── UI-only types ────────────────────────────────────────────────────────────
 type SidebarConversation = { id: string; title?: string; };
 
@@ -174,7 +214,12 @@ function Conversations() {
     const [searchParams] = useSearchParams();
     const query = searchParams.get("query");
 
-    const [turns, setTurns] = useState<Turn[]>([]);
+    const [conversation, setConversation] = useState<Unloaded | LoadedConversation>(
+        query ? { status: "loaded", turns: [] } : { status: "loading" });
+    const isLoaded = conversation.status === "loaded";
+    const turns = isLoaded ? conversation.turns : [];
+    const setTurns = (change: (prev: Turn[]) => Turn[]) =>
+        setConversation(prev => prev.status === "loaded" ? { ...prev, turns: change(prev.turns) } : prev);
     const { questionsLeft, noneLeft, recheck } = useQuestionsLeft();
     const isAnswering = turns.some(t => t.state.status === "answering");
     const hasLeft = useRef(false);
@@ -236,21 +281,8 @@ function Conversations() {
     }
 
     async function loadHistory() {
-        const { data: { session }, error } = await Supabase.auth.getSession()
-        const jwt = session?.access_token;
-        if (!jwt) {
-            console.error("No active session found");
-            return;
-        }
-        try {
-            const response = await callBackend(`/conversation/${conversationId}`, { headers: { Authorization: jwt } });
-            if (!response.ok) throw new Error(`The backend answered ${response.status}`);
-            const saved = turnsFrom((await response.json()).conversation.messages);
-            // Keeps a question asked before the history arrived.
-            setTurns(prev => [...saved.filter(s => !prev.some(t => t.id === s.id)), ...prev]);
-        } catch (error) {
-            console.error("Loading the conversation failed:", error);
-        }
+        setConversation({ status: "loading" });
+        setConversation(await loadConversation(conversationId));
     }
 
     // ── UI-only state (does not touch original logic above) ───────────────────
@@ -428,6 +460,8 @@ function Conversations() {
                 <div className="flex-1 overflow-y-auto px-6 py-8" style={{ scrollbarWidth: "none" }}>
                     <div className="mx-auto flex flex-col gap-6" style={{ maxWidth: "720px" }}>
 
+                        {!isLoaded && <WhyBlank conversation={conversation} onRetry={loadHistory} onNew={() => navigate('/')} />}
+
                         {turns.map(({ id, question, answer, sources, followUps, state }, index) => (
                             <React.Fragment key={id}>
                                 {/* User bubble */}
@@ -468,8 +502,8 @@ function Conversations() {
                                                         <button id={`btn-retry-${index}`}
                                                             onClick={() => answerTurn(id, question)}
                                                             disabled={isAnswering}
-                                                            className="px-3 py-1.5 rounded-lg text-xs font-medium transition-all duration-150 cursor-pointer hover:brightness-125 disabled:opacity-40 disabled:cursor-not-allowed"
-                                                            style={{ color: "hsl(0 0% 85%)", background: "rgba(139,92,246,0.10)", border: "1px solid rgba(139,92,246,0.20)" }}
+                                                            className={ACTION_CLASS}
+                                                            style={ACTION_STYLE}
                                                         >
                                                             Retry
                                                         </button>
@@ -556,7 +590,7 @@ function Conversations() {
                                 onFocus={() => { setInputFocused(true); recheck(); }}
                                 onBlur={() => setInputFocused(false)}
                                 placeholder="Ask a follow-up..."
-                                disabled={isAnswering}
+                                disabled={!isLoaded || isAnswering}
                                 className="w-full resize-none bg-transparent outline-none px-5 pt-4 pb-4 pr-16 text-sm leading-relaxed disabled:opacity-50"
                                 style={{ color: "hsl(0 0% 90%)", caretColor: "hsl(270 80% 70%)" }}
                                 onKeyDown={e => {

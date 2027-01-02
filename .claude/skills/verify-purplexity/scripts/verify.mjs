@@ -38,7 +38,8 @@ const HELP = `verify.mjs <command>            (VERIFY_RUN=<name> selects an isol
                          silent-search (search never answers), model (error before any text),
                          silent (model never answers), midway (error after some text),
                          stall (some text, then silence), logout (sign-out returns an error),
-                         silent-logout (sign-out never answers)
+                         silent-logout (sign-out never answers),
+                         conversation (loading a conversation returns an error)
   sleep <ms>             refuse every backend request for this long, like a sleeping host
   clock <time>           move the backend's clock, e.g. clock 2027-02-01T23:59:00Z. It keeps running from there
   sql <query>            query this run's throwaway database
@@ -94,6 +95,7 @@ async function up(apiOnly) {
       GITHUB_OAUTH_CLIENT_ID: "stub", GITHUB_OAUTH_CLIENT_SECRET: "stub",
       SUPABASE_WEBHOOK_SECRET: WEBHOOK_SECRET, VERIFY_STUB_URL: st.stub, VERIFY_BACKEND_PORT: String(ports.backend),
       VERIFY_SLEEP_FILE: path.join(DIR, "asleep-until"), VERIFY_CLOCK_FILE: path.join(DIR, "clock-offset"),
+      VERIFY_FAIL_CONVERSATION_FILE: path.join(DIR, "fail-conversation"),
     };
     const prisma = (...a) => execFileSync("bun", ["--bun", "run", "prisma", ...a], { cwd: BACKEND, env: { ...process.env, ...env }, stdio: "pipe" });
     const schema = path.join(BACKEND, "prisma/schema.prisma"), client = path.join(BACKEND, "generated/prisma/client.ts");
@@ -233,8 +235,12 @@ else if (cmd === "doctor") await doctor();
 else if (cmd === "down") await down();
 else if (cmd === "sql") { const st = need(); try { console.log(psql(st, args.join(" "))); } catch { process.exit(1); } }
 else if (cmd === "fail") {
-  const r = await get(`${need().stub}/fail-next`, { method: "POST", body: JSON.stringify({ kind: args[0] }) });
-  if (!r.ok) fail((await r.json()).error);
+  const st = need();
+  if (args[0] === "conversation") fs.writeFileSync(path.join(DIR, "fail-conversation"), "");
+  else {
+    const r = await get(`${st.stub}/fail-next`, { method: "POST", body: JSON.stringify({ kind: args[0] }) });
+    if (!r.ok) fail((await r.json()).error);
+  }
   console.log(`ok the next matching call fails: ${args[0]}`);
 }
 else if (cmd === "sleep") {
