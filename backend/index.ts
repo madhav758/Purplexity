@@ -4,7 +4,7 @@ import { middleware, webhookAuth } from "./middleware";
 import cors from "cors";
 import { supabase } from "./client";
 import { prisma } from "./db";
-import type { Message, MessageStatus } from "./generated/prisma/client";
+import type { Conversation, Message, MessageStatus } from "./generated/prisma/client";
 import { answer, ANSWER_FAILED, parseAnswer, replay, type AnswerEvent } from "./answer";
 import type { Source } from "./citations";
 import { holdQuestion, waitUntilAnswered, questionsLeft, settleQuestion, startQuestion, type QuestionKey } from "./questions";
@@ -42,15 +42,13 @@ app.post("/webhook/user_created", webhookAuth, async (req, res) => {
 })
 // Past conversations get 
 app.get('/conversations', middleware, async (req, res) => {
-    const conversations = await prisma.conversation.findMany({
-        where: { userId: req.userId },
-        select: {
-            id: true,
-            title: true,
-            slug: true,
-        },
-        orderBy: { id: "asc" },
-    })
+    // Latest activity first. Prisma cannot sort by the newest message, and a second query would cost another trip to the database.
+    const conversations = await prisma.$queryRaw<Pick<Conversation, "id" | "title" | "slug">[]>`
+        SELECT c.id, c.title, c.slug
+        FROM "Conversation" c LEFT JOIN "Message" m ON m."conversationId" = c.id
+        WHERE c."userId" = ${req.userId}
+        GROUP BY c.id
+        ORDER BY max(m."createdAt") DESC NULLS LAST, c.id`;
     res.json({ conversations })
 })
 //past convcersation get

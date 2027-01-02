@@ -4,6 +4,7 @@ A user moves between past conversations in the sidebar. Each one shows only its 
 
 ## Sub-features
 
+- `switch-order` lists the conversation with the latest message first. Conversations without messages come last.
 - `switch-open` opens a conversation from the dashboard.
 - `switch-between` moves from one conversation straight to another.
 - `switch-not-stale` leaves follow-ups and drafts behind when switching.
@@ -20,6 +21,7 @@ A user moves between past conversations in the sidebar. Each one shows only its 
 
 Preconditions: signed in as the seeded user, baseline data.
 
+- **Order.** `How do tides work` is above `Why is the sky blue` in `verify text aside`. `verify click 'role=button[name="Why is the sky blue"]'`, `verify expect 'main >> text=ALPHA-ANSWER'`. The order is the same. `verify fill '#followup-input' 'what about sunsets'`, `verify press Enter`, `verify expect '#followup-1-0' 20000`. Without a reload, `verify text aside` now has `Why is the sky blue` first. `verify proof history-order`. It is still first after `verify goto /`. For the steps below, start again from baseline data.
 - **Open.** `verify click 'role=button[name="Why is the sky blue"]'`, `verify expect 'main >> text=ALPHA-ANSWER'`.
 - **Switch.** `verify click 'role=button[name="How do tides work"]'`, `verify expect 'main >> text=BRAVO-ANSWER'`, `verify gone 'main >> text=ALPHA-ANSWER'`.
 - **Not stale.** Ask a follow-up here: `verify fill '#followup-input' 'what about lakes'`, `verify press Enter`, `verify expect '#followup-1-0' 20000`, `verify proof before-switch`. Then `verify click 'role=button[name="Why is the sky blue"]'`, `verify expect 'main >> text=ALPHA-ANSWER'`, `verify gone 'main >> text=what about lakes'`, `verify proof after-switch`.
