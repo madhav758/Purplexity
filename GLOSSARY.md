@@ -45,19 +45,13 @@ Agreed on 2027-01-01. A paid answer engine for the public. Priorities, in order:
 ### Done
 
 - Backend request checks (#9).
-
-### Version 1
-
-Spec: #10.
-
-- Switch to OpenRouter with one model, Claude Sonnet 5.6.
-- Numbered citations, with sources saved with each answer.
-- A Stop button.
-- Clear error messages with a retry.
-- 5 questions a day for everyone, counted as questions.
-- New conversations appear in the sidebar as soon as the first answer finishes (#2).
-
-Old answers stay as they are and do not gain sources.
+- Version 1 (#10):
+  - OpenRouter with one model, Claude Sonnet 5.6 (#12).
+  - Numbered citations, with sources saved with each answer (#13). Older answers stay as they are, without sources.
+  - Clear error messages with a retry (#14).
+  - New conversations appear in the sidebar as soon as the first answer finishes (#15).
+  - A Stop button (#16).
+  - 5 questions a day for everyone, counted as questions (#17).
 
 ### Providers
 
