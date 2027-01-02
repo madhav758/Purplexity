@@ -35,5 +35,4 @@ Preconditions: signed in as the seeded user, baseline data, on `/`.
 - Pausing the backend also uses up its own 30-second limit. Without the longer `ANSWER_STALL_MS` it marks the answer as failed when it resumes, and the retry asks the model again.
 - Always `kill -CONT` the backend, including after a failed step. `verify down` waits 5 seconds and then force-kills a paused process.
 - The 30-second limit only starts once the response has started. Before that, see [Sleeping backend](./sleeping-backend.md).
-- An answer sent again after a lost connection has no sources, because they are not saved.
 - The technical cause is in `verify logs backend`, and must not appear on the page.

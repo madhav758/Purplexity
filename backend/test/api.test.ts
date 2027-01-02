@@ -49,7 +49,8 @@ function post(path: string, token: string, body: object) {
     });
 }
 
-type Message = { role: string; content: string; questionId: string | null; status: string; followUps?: string[]; error?: string };
+type Source = { number: number; url: string; title: string };
+type Message = { role: string; content: string; questionId: string | null; status: string; followUps?: string[]; error?: string; sources: Source[] };
 
 async function messagesIn(conversationId: string, token: string) {
     const response = await fetch(`${api}/conversation/${conversationId}`, { headers: { Authorization: token } });
@@ -57,7 +58,7 @@ async function messagesIn(conversationId: string, token: string) {
     return ((await response.json()) as { conversation: { messages: Message[] } }).conversation.messages;
 }
 
-type Event = { type: string; text?: string; sources?: object[]; questions?: string[]; message?: string };
+type Event = { type: string; text?: string; sources?: Source[]; questions?: string[]; message?: string };
 
 async function ask(path: string, token: string, body: { query: string; conversationId: string; questionId?: string }) {
     const response = await post(path, token, body);
@@ -77,7 +78,7 @@ async function ask(path: string, token: string, body: { query: string; conversat
         }
     }
     const texts = events.filter((e) => e.type === "text").map((e) => e.text!);
-    return { events, savedAtDone, texts, rest: events.slice(texts.length) };
+    return { events, savedAtDone, texts, rest: events.filter((e) => e.type !== "text") };
 }
 
 async function modelRequests() {
@@ -99,23 +100,30 @@ const newQuestion = (query: string, conversationId: string = crypto.randomUUID()
     ({ query, conversationId, questionId: crypto.randomUUID() });
 
 const answerTo = (query: string, turns: number) =>
-    `STUB-ANSWER to "${query}" with **bold text**.\n- history turns: ${turns}\n- end of answer`;
+    `STUB-ANSWER to "${query}" with **bold text** [1].\n- history turns: ${turns}\n- code like \`list[7]\` is no citation [2]\n- end of answer`;
+// The stub's search also returns an address that is not a web page, between these two.
+const SOURCES = [
+    { number: 1, url: "https://www.example.com/one", title: "Title of https://www.example.com/one" },
+    { number: 2, url: "https://docs.example.org/two", title: "Title of https://docs.example.org/two" },
+];
 const followUpsTo = (query: string) => [`Tell me more about ${query}`, `Who disagrees about ${query}`];
-const afterText = (query: string) => [
-    { type: "sources", sources: [{ url: "https://www.example.com/one" }, { url: "https://docs.example.org/two" }] },
+const aroundText = (query: string) => [
+    { type: "sources", sources: SOURCES },
     { type: "followUps", questions: followUpsTo(query) },
     { type: "done" },
 ];
 
-test("a first question streams clean text, then sources and follow-ups, and is saved before done", async () => {
+test("a first question streams its sources, clean text and follow-ups, and is saved before done", async () => {
     const token = await signIn("google");
     const query = "is a < b";
 
-    const { texts, rest, savedAtDone } = await ask("/purplexity_ask", token, { query, conversationId: crypto.randomUUID() });
+    const { events, texts, rest, savedAtDone } = await ask("/purplexity_ask", token, { query, conversationId: crypto.randomUUID() });
+
+    expect(events[0]!.type).toBe("sources"); // so that citations work while the text arrives
 
     expect(texts.length).toBeGreaterThan(3);
     expect(texts.join("")).toBe(answerTo(query, 1));
-    expect(rest).toEqual(afterText(query));
+    expect(rest).toEqual(aroundText(query));
     expect(savedAtDone).toMatchObject([
         { role: "User", content: query },
         { role: "Assistant", content: answerTo(query, 1), followUps: followUpsTo(query) },
@@ -130,7 +138,7 @@ test("a follow-up uses the earlier messages, sends the same events and is saved 
 
     expect(texts.length).toBeGreaterThan(3);
     expect(texts.join("")).toBe(answerTo(query, 3)); // two seeded messages plus this question
-    expect(rest).toEqual(afterText(query));
+    expect(rest).toEqual(aroundText(query));
     expect(savedAtDone.map((m) => m.role)).toEqual(["User", "Assistant", "User", "Assistant"]);
     expect(savedAtDone.slice(2)).toMatchObject([
         { content: query },
@@ -143,7 +151,7 @@ test("a conversation saved in the old format is returned without tags, as comple
 
     expect(messages.slice(0, 2)).toMatchObject([
         { role: "User", content: "Why is the sky blue?", status: "Completed", questionId: null },
-        { role: "Assistant", content: "ALPHA-ANSWER: Rayleigh scattering.", status: "Completed", questionId: null, followUps: ["Why are sunsets red?"] },
+        { role: "Assistant", content: "ALPHA-ANSWER: Rayleigh scattering.", status: "Completed", questionId: null, followUps: ["Why are sunsets red?"], sources: [] },
     ]);
 });
 
@@ -173,7 +181,7 @@ test("the same failing question sent twice at once ends for both callers and doe
     await failNext("stall");
     const answers = await Promise.all([ask("/purplexity_ask", token, body), ask("/purplexity_ask", token, body)]);
 
-    for (const { rest } of answers) expect(rest).toEqual([{ type: "error", message: expect.any(String) }]);
+    for (const { rest } of answers) expect(rest.at(-1)).toEqual({ type: "error", message: expect.any(String) });
     expect((await modelRequests()).length).toBe(callsBefore + 1);
     expect((await questionsLeft(token)).left).toBe(5);
 });
@@ -188,31 +196,35 @@ for (const { kind, partial } of [
         const token = await signIn("google");
         const conversationId = crypto.randomUUID();
         const body = { query: `why ${kind}`, conversationId, questionId: conversationId };
-        const partialText = partial ? `STUB-PARTIAL to "${body.query}", cut off here` : "";
+        const partialText = partial ? `STUB-PARTIAL to "${body.query}", cut off here [1]` : "";
 
         await failNext(kind);
         const failed = await ask("/purplexity_ask", token, body);
 
         expect(failed.texts.join("")).toBe(partialText);
-        expect(failed.rest).toEqual([{ type: "error", message: expect.any(String) }]);
-        const { message } = failed.rest[0]!;
+        const sources = kind === "search" ? [] : SOURCES;
+        expect(failed.rest).toEqual([
+            ...(sources.length ? [{ type: "sources", sources }] : []),
+            { type: "error", message: expect.any(String) },
+        ]);
+        const { message } = failed.rest.at(-1)!;
         expect(message).not.toMatch(/stub|credits|40\d|50\d|openrouter|tavily|abort|timed? ?out/i);
         const question = { role: "User", content: body.query, questionId: conversationId };
         const saved = await messagesIn(conversationId, token);
         expect(saved).toMatchObject([
             question,
-            { role: "Assistant", content: partialText, questionId: conversationId, status: "Failed", error: message },
+            { role: "Assistant", content: partialText, questionId: conversationId, status: "Failed", error: message, sources },
         ]);
 
         const requestsBefore = (await modelRequests()).length;
         const retried = await ask("/purplexity_ask", token, body);
 
-        expect(retried.rest).toEqual(afterText(body.query));
+        expect(retried.rest).toEqual(aroundText(body.query));
         expect(retried.texts.join("")).toBe(answerTo(body.query, 1));
         expect(JSON.stringify((await modelRequests()).slice(requestsBefore))).not.toContain("STUB-PARTIAL");
         expect(retried.savedAtDone).toMatchObject([
             question,
-            { role: "Assistant", content: answerTo(body.query, 1), status: "Completed" },
+            { role: "Assistant", content: answerTo(body.query, 1), status: "Completed", sources: SOURCES },
         ]);
         expect(retried.savedAtDone[1]).not.toHaveProperty("error");
     });
@@ -226,7 +238,7 @@ test("a failed follow-up stays out of later questions, and its retry keeps its p
     await ask("/purplexity_ask", token, first);
 
     await failNext("midway");
-    expect((await ask("/purplexity_ask", token, broken)).rest.map((e) => e.type)).toEqual(["error"]);
+    expect((await ask("/purplexity_ask", token, broken)).rest.at(-1)!.type).toBe("error");
     let before = (await modelRequests()).length;
     expect((await ask("/purplexity_ask", token, later)).texts.join("")).toBe(answerTo(later.query, 3));
     const laterRequests = JSON.stringify((await modelRequests()).slice(before));
@@ -272,6 +284,30 @@ test("old questions that never got an answer are not sent to the model", async (
     expect(texts.join("")).toBe(answerTo("and now", 3));
 });
 
+test("sources are numbered for the model, saved with the answer, and citations that match none are removed", async () => {
+    const token = await signIn("google");
+    const first = newQuestion("why do leaves fall");
+    let before = (await modelRequests()).length;
+
+    await ask("/purplexity_ask", token, first);
+
+    const [request] = (await modelRequests()).slice(before);
+    const results = JSON.stringify(request!.messages).replaceAll("\\", "").match(/\[\{"number".*?\}\]/)![0];
+    expect(JSON.parse(results)).toMatchObject(SOURCES);
+    expect(results).not.toContain("javascript:");
+    // Saved without "[7]", and with the one in code untouched.
+    const saved = (await $`${verify} sql ${`SELECT content FROM "Message" WHERE "questionId"='${first.questionId}' AND role='Assistant'`}`.env(env).text()).replaceAll("+", "");
+    expect(saved.match(/\[[\d, ]+\]/g)).toEqual(["[1]", "[7]", "[2]"]);
+    expect((await messagesIn(first.conversationId, token))[1]).toMatchObject({ content: answerTo(first.query, 1), sources: SOURCES });
+
+    // The numbers belong to that answer's sources, so a follow-up's model calls must not see them.
+    before = (await modelRequests()).length;
+    await ask("/purplexity_ask", token, newQuestion("and in spring", first.conversationId));
+    const earlierAnswers = JSON.stringify((await modelRequests()).slice(before)).match(/STUB-ANSWER.*?end of answer.{5}/g)!;
+    expect(earlierAnswers.length).toBe(2);
+    for (const earlier of earlierAnswers) expect(earlier).not.toMatch(/ \[\d/);
+});
+
 test("resending an answered question replays the saved answer without a model call", async () => {
     const token = await signIn("google");
     const conversationId = crypto.randomUUID();
@@ -282,8 +318,8 @@ test("resending an answered question replays the saved answer without a model ca
     const { events } = await ask("/purplexity_ask", token, body);
 
     expect(events).toEqual([
+        { type: "sources", sources: SOURCES },
         { type: "text", text: answerTo(body.query, 1) },
-        { type: "sources", sources: [] },
         { type: "followUps", questions: followUpsTo(body.query) },
         { type: "done" },
     ]);
@@ -337,10 +373,10 @@ test("a failed answer does not count, and its retry counts once", async () => {
 
     for (const kind of ["search", "midway"]) {
         await failNext(kind);
-        expect((await ask("/purplexity_ask", token, last)).rest.map((e) => e.type)).toEqual(["error"]);
+        expect((await ask("/purplexity_ask", token, last)).rest.at(-1)!.type).toBe("error");
         expect((await questionsLeft(token)).left).toBe(1);
     }
-    expect((await ask("/purplexity_ask", token, last)).rest).toEqual(afterText(last.query));
+    expect((await ask("/purplexity_ask", token, last)).rest).toEqual(aroundText(last.query));
     expect((await questionsLeft(token)).left).toBe(0);
 
     // An answer that was already counted can still be fetched again.
@@ -371,7 +407,7 @@ test("a question cut off by a crash stops counting and can be asked again", asyn
     await setClock("2027-04-05T12:01:00Z");
 
     expect((await questionsLeft(token)).left).toBe(5);
-    expect((await ask("/purplexity_ask", token, body)).rest).toEqual(afterText(body.query));
+    expect((await ask("/purplexity_ask", token, body)).rest).toEqual(aroundText(body.query));
     expect((await questionsLeft(token)).left).toBe(4);
 });
 

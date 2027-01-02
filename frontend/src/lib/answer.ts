@@ -1,9 +1,12 @@
 import { callBackend } from './backend';
 import { noneLeftMessage, QUESTION_ENDED } from './questionsLeft';
 
+// A web page used for an answer. A citation such as [1] in the answer's text refers to its number.
+export type Source = { number: number; url: string; title: string };
+
 export type AnswerEvent =
     | { type: "text"; text: string }
-    | { type: "sources"; sources: { url: string }[] }
+    | { type: "sources"; sources: Source[] }
     | { type: "followUps"; questions: string[] }
     | { type: "done" }
     | { type: "error"; message: string };
@@ -15,7 +18,7 @@ export type Turn = {
     id: string;
     question: string;
     answer: string;
-    sources: { url: string }[];
+    sources: Source[];
     followUps: string[];
     state: { status: "answering" } | { status: "completed" } | { status: "failed"; message: string };
 };
@@ -25,6 +28,7 @@ type SavedMessage = {
     role: "User" | "Assistant";
     content: string;
     questionId: string | null;
+    sources: Source[];
     followUps?: string[];
     error?: string;
 };
@@ -35,7 +39,7 @@ export const newTurn = (id: string, question: string): Turn =>
 // Older messages have no questionId. There, an answer belongs to the question before it.
 export function turnsFrom(messages: SavedMessage[]): Turn[] {
     const turns: Turn[] = [];
-    for (const { id, role, content, questionId, followUps = [], error } of messages) {
+    for (const { id, role, content, questionId, sources, followUps = [], error } of messages) {
         if (role === "User") {
             turns.push({ ...newTurn(questionId ?? String(id), content), state: { status: "completed" } });
             continue;
@@ -43,6 +47,7 @@ export function turnsFrom(messages: SavedMessage[]): Turn[] {
         const turn = questionId ? turns.find((t) => t.id === questionId) : turns.at(-1);
         if (!turn) continue;
         turn.answer = content;
+        turn.sources = sources;
         turn.followUps = followUps;
         if (error) turn.state = { status: "failed", message: error };
     }
@@ -57,19 +62,19 @@ const REQUEST_REFUSED = "Something went wrong. Please try again.";
 const SILENCE_MS = 30_000; // the backend sends something at least every 10 seconds
 
 // Asks a question and resolves once the answer is complete and saved, or has failed. Never rejects.
-// `onText` gets all the text so far, at most once per screen refresh.
-export async function askQuestion({ token, query, conversationId, questionId, onText }: {
+// `onProgress` gets the sources and all the text so far, at most once per screen refresh.
+export async function askQuestion({ token, query, conversationId, questionId, onProgress }: {
     token: string;
     query: string;
     conversationId: string;
     questionId: string;
-    onText: (text: string) => void;
+    onProgress: (soFar: Pick<Turn, "answer" | "sources">) => void;
 }): Promise<Partial<Turn> & Pick<Turn, "state">> {
     let text = "";
-    let sources: { url: string }[] = [];
+    let sources: Source[] = [];
     let followUps: string[] = [];
     let frame = 0;
-    const failed = (message: string) => ({ answer: text, state: { status: "failed" as const, message } });
+    const failed = (message: string) => ({ answer: text, sources, state: { status: "failed" as const, message } });
 
     const request = new AbortController();
     let giveUp: ReturnType<typeof setTimeout> | undefined;
@@ -100,7 +105,7 @@ export async function askQuestion({ token, query, conversationId, questionId, on
                     text += event.text;
                     frame ||= requestAnimationFrame(() => {
                         frame = 0;
-                        onText(text);
+                        onProgress({ answer: text, sources });
                     });
                     break;
                 case "sources": sources = event.sources; break;

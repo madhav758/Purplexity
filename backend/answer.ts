@@ -1,5 +1,6 @@
 import { tavily } from "@tavily/core";
 import { generateText, streamText, type ModelMessage } from "ai";
+import { cleanCitations, numberSources, type Source } from "./citations";
 import type { Message, MessageStatus } from "./generated/prisma/client";
 import { model } from "./model";
 import { PROMPT_TEMPLATE, SYSTEM_PROMPT } from "./prompt";
@@ -9,7 +10,7 @@ const client = tavily({ apiKey: process.env.TAVILY_API_KEY });
 
 export type AnswerEvent =
     | { type: "text"; text: string }
-    | { type: "sources"; sources: { url: string }[] }
+    | { type: "sources"; sources: Source[] }
     | { type: "followUps"; questions: string[] }
     | { type: "done" }
     | { type: "error"; message: string };
@@ -44,24 +45,27 @@ function withoutPartialTag(text: string) {
 }
 
 // The events for an answer that is already saved.
-export function replay(content: string): AnswerEvent[] {
+export function replay(content: string, sources: Source[]): AnswerEvent[] {
     const { text, followUps } = parseAnswer(content);
     return [
+        { type: "sources", sources },
         { type: "text", text },
-        { type: "sources", sources: [] },
         { type: "followUps", questions: followUps },
         { type: "done" },
     ];
 }
 
-// Answers a question from a web search. `save` gets the model's raw output, even after a failure,
+// Answers a question from a web search. `save` gets the model's output with its tags, even after a failure,
 // and finishes before "done" or "error" is sent.
-export async function* answer({ query, history, save }: {
+export async function* answer({ query, history: earlier, save }: {
     query: string;
     history: History;
-    save: (content: string, status: MessageStatus) => Promise<unknown>;
+    save: (answer: { content: string; sources: Source[]; status: MessageStatus }) => Promise<unknown>;
 }): AsyncGenerator<AnswerEvent> {
     let content = "";
+    let sources: Source[] = [];
+    // Their citations refer to other sources than the ones found for this question.
+    const history = earlier.map(({ role, content }) => ({ role, content: cleanCitations(content, []) }));
     const stalled = new AbortController();
     let stallTimer: NodeJS.Timeout | undefined;
     try {
@@ -72,8 +76,12 @@ export async function* answer({ query, history, save }: {
             Bun.sleep(STALL_MS).then(() => { throw new Error(`Search took longer than ${STALL_MS} ms`); }),
         ]);
 
+        const numbered = numberSources(results);
+        sources = numbered.map(({ number, url, title }) => ({ number, url, title }));
+        yield { type: "sources", sources };
+
         const prompt = PROMPT_TEMPLATE
-            .replace("{{WEB_SEARCH_RESULTS}}", JSON.stringify(results))
+            .replace("{{WEB_SEARCH_RESULTS}}", JSON.stringify(numbered))
             .replace("{{USER_QUERY}}", query);
         const messages: ModelMessage[] = [
             ...history.map(({ role, content }) => ({ role: role === "User" ? "user" as const : "assistant" as const, content })),
@@ -96,23 +104,23 @@ export async function* answer({ query, history, save }: {
             if (part.type === "abort") throw new Error(`The model sent nothing for ${STALL_MS} ms`);
             if (part.type !== "text-delta") continue;
             content += part.text;
-            const { text } = parseAnswer(content, false);
+            const { text } = parseAnswer(cleanCitations(content, sources, false), false);
             if (text.length > sent) yield { type: "text", text: text.slice(sent) };
             sent = text.length;
         }
 
+        content = cleanCitations(content, sources);
         const { text, followUps } = parseAnswer(content);
         if (!text) throw new Error("The model returned no answer");
         if (text.length > sent) yield { type: "text", text: text.slice(sent) };
-        yield { type: "sources", sources: results.map(({ url }) => ({ url })) };
         yield { type: "followUps", questions: followUps };
-        await save(content, "Completed");
+        await save({ content, sources, status: "Completed" });
         yield { type: "done" };
     } catch (error) {
         // Only the stack: error objects from the model provider also carry the user's question.
         console.error("Answer failed:", error instanceof Error ? error.stack : error);
         try {
-            await save(content, "Failed");
+            await save({ content: cleanCitations(content, sources, false), sources, status: "Failed" });
         } catch (saveError) {
             console.error("Saving the failed answer failed:", saveError instanceof Error ? saveError.stack : saveError);
         }

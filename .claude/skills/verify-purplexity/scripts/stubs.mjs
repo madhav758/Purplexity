@@ -87,8 +87,9 @@ http.createServer(async (req, res) => {
       if (takeFailure("search")) return json(500, { detail: { error: "stub: search is down" } });
       return json(200, {
         query: body.query, answer: null, images: [], response_time: 0.01, request_id: randomUUID(),
-        results: ["https://www.example.com/one", "https://docs.example.org/two"].map((u, i) => ({
-          title: `Result ${i + 1}`, url: u, content: `Stub content for ${body.query}`, raw_content: null, score: 0.9 - i / 10,
+        // The second address must never reach the page: it is not a web page.
+        results: ["https://www.example.com/one", "javascript:alert(1)", "https://docs.example.org/two"].map((u, i) => ({
+          title: `Title of ${u}`, url: u, content: `Stub content for ${body.query}`, raw_content: null, score: 0.9 - i / 10,
         })),
       });
 
@@ -103,7 +104,7 @@ http.createServer(async (req, res) => {
       if (!body.stream)
         return json(200, { ...base, object: "chat.completion", usage, choices: [{ index: 0, finish_reason: "stop", message: { role: "assistant", content: `rewritten: ${query}` } }] });
       const failure = takeFailure("midway", "stall");
-      const answer = failure ? `<ANSWER>\nSTUB-PARTIAL to "${query}", cut off here</ANS` : `<ANSWER>\nSTUB-ANSWER to "${query}" with **bold text**.\n- history turns: ${turns}\n- end of answer\n</ANSWER>\n\n<FOLLOW_UPS>\n<question>Tell me more about ${query}</question>\n<question>Who disagrees about ${query}</question>\n</FOLLOW_UPS>`;
+      const answer = failure ? `<ANSWER>\nSTUB-PARTIAL to "${query}", cut off here [1] [2` : `<ANSWER>\nSTUB-ANSWER to "${query}" with **bold text** [1].\n- history turns: ${turns}\n- code like \`list[7]\` is no citation [2, 7]\n- end of answer [7]\n</ANSWER>\n\n<FOLLOW_UPS>\n<question>Tell me more about ${query}</question>\n<question>Who disagrees about ${query}</question>\n</FOLLOW_UPS>`;
       res.writeHead(200, { "content-type": "text/event-stream" });
       const chunk = o => res.write(`data: ${JSON.stringify({ ...base, object: "chat.completion.chunk", ...o })}\n\n`);
       for (const content of answer.match(/[\s\S]{1,12}/g)) {

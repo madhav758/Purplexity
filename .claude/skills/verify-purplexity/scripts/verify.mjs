@@ -29,6 +29,7 @@ const HELP = `verify.mjs <command>            (VERIFY_RUN=<name> selects an isol
   press <key>            e.g. press Enter
   expect <sel> [ms]      wait until visible (default 10000)
   gone <sel> [ms]        wait until absent or hidden
+  opens <sel>            click a link and print the address it opens in a new tab
   text <sel>             print visible text
   url                    print the current URL
   proof <name>           save evidence/<run>/<name>.png and <name>.aria.txt
@@ -188,6 +189,13 @@ async function drive(cmd, a) {
       case "expect": await loc().waitFor({ state: "visible", timeout: Number(a[1] ?? 10000) }); break;
       case "gone": await page.locator(a[0]).first().waitFor({ state: "hidden", timeout: Number(a[1] ?? 10000) }); break;
       case "text": console.log(await loc().innerText()); return;
+      case "opens": {
+        // The browser cannot reach other hosts, so report the address requested, not the error page shown.
+        const [popup, request] = await Promise.all([
+          page.waitForEvent("popup"), page.context().waitForEvent("request", r => r.isNavigationRequest()), loc().click(),
+        ]);
+        console.log(request.url()); await popup.close(); return;
+      }
       case "url": console.log(page.url()); return;
       case "proof": {
         if (!/^[\w-]+$/.test(a[0] ?? "")) fail("proof needs a simple name");
@@ -228,5 +236,5 @@ else if (cmd === "logs") {
   need(); if (!["stubs", "backend", "frontend", "postgres", "browser"].includes(args[0])) fail("logs needs a service name");
   console.log(fs.readFileSync(path.join(DIR, `${args[0]}.log`), "utf8").split("\n").slice(-Number(args[1] ?? 40)).join("\n"));
 }
-else if (["goto", "click", "hover", "fill", "press", "expect", "gone", "text", "url", "proof"].includes(cmd)) await drive(cmd, args);
+else if (["goto", "click", "hover", "fill", "press", "expect", "gone", "opens", "text", "url", "proof"].includes(cmd)) await drive(cmd, args);
 else { console.log(HELP); process.exit(cmd ? 1 : 0); }
