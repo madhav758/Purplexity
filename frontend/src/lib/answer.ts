@@ -77,6 +77,12 @@ export async function askQuestion({ token, query, conversationId, questionId, on
     let sources: Source[] = [];
     let followUps: string[] = [];
     let frame = 0;
+    const report = () => {
+        frame ||= requestAnimationFrame(() => {
+            frame = 0;
+            onProgress({ answer: text, sources });
+        });
+    };
     const failed = (message: string) => ({ answer: text, sources, state: { status: "failed" as const, message } });
 
     const request = new AbortController();
@@ -106,12 +112,12 @@ export async function askQuestion({ token, query, conversationId, questionId, on
             switch (event.type) {
                 case "text":
                     text += event.text;
-                    frame ||= requestAnimationFrame(() => {
-                        frame = 0;
-                        onProgress({ answer: text, sources });
-                    });
+                    report();
                     break;
-                case "sources": sources = event.sources; break;
+                case "sources":
+                    sources = event.sources;
+                    report();
+                    break;
                 case "followUps": followUps = event.questions; break;
                 case "error":
                     window.dispatchEvent(new Event(CONVERSATION_SAVED)); // failed questions are saved too

@@ -484,8 +484,8 @@ function Conversations() {
                                                     <p className="text-xs" style={{ margin: answer ? "12px 0 0" : 0, color: "hsl(240 5% 58%)" }}>You stopped this answer.</p>
                                                 )}
 
-                                                {/* Sources after answer */}
-                                                {answer && sources.length > 0 && state.status !== "answering" && (
+                                                {/* Sources, as soon as they arrive. An answer that ended without text does not list them. */}
+                                                {sources.length > 0 && (answer || state.status === "answering") && (
                                                     <>
                                                         <hr style={{ margin: "12px 0 10px", border: "none", borderTop: "1px solid rgba(255,255,255,0.07)" }} />
                                                         <div className="flex flex-wrap items-center gap-2">

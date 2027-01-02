@@ -1,11 +1,11 @@
 # Ask a question
 
-A signed-in user asks a question and sees the answer stream in, followed by its sources and suggested follow-ups. The conversation is saved to their history.
+A signed-in user asks a question and sees its sources, then the answer as it streams in, then suggested follow-ups. The conversation is saved to their history.
 
 ## Sub-features
 
 - `ask-stream` shows the answer while it is still arriving.
-- `ask-complete` shows sources and suggestions when it finishes.
+- `ask-complete` shows suggestions when it finishes.
 - `ask-saved` stores the question and answer before the page says it is finished.
 - `ask-sidebar` lists the new conversation under History as soon as its answer finishes, without leaving the page.
 - `ask-suggestion` fills the search box from a suggestion pill.
@@ -21,7 +21,7 @@ A signed-in user asks a question and sees the answer stream in, followed by its 
 Preconditions: signed in as the seeded user, on `/`.
 
 - **Submit.** `verify fill '#search-input' 'why do cats purr'`, then `verify press Enter`, or `verify click '#btn-search-submit'`. The URL becomes `/conversation/<id>?query=...`.
-- **Streaming.** `verify expect 'main >> text=STUB-ANSWER'`, then at once `verify proof ask-streaming`. Text is partial, with no Sources yet.
+- **Streaming.** `verify expect 'main >> text=STUB-ANSWER'`, then at once `verify proof ask-streaming`. Text is partial, with its sources below it and no suggestions yet.
 - **Complete.** `verify expect '#followup-0-0' 20000`. Sources `example.com` and `docs.example.org` appear, `**bold text**` renders as bold, and `?query=` is gone from the URL. Run `verify proof ask-done`.
 - **Sidebar.** Stay on the page. `verify expect 'role=button[name="why do cats purr"]'` passes with no click, reload or navigation. `verify proof ask-sidebar`.
 - **Saved.** `verify sql 'select id, role, content from "Message" order by id'` ends with exactly one User row and one Assistant row for the question. The saved answer keeps its `<ANSWER>` tags. The page never shows them.
