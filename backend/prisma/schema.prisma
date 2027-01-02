@@ -47,6 +47,8 @@ model Message{
   status              MessageStatus     @default(Completed)
   /// Shared by a question and its answer. Null on messages saved before it existed.
   questionId          String?
+  /// The numbered web pages the model was given: [{ number, url, title }]. Empty on questions, when the search found nothing, and on older answers.
+  sources             Json              @default("[]")
 
   @@unique([conversationId, questionId, role])
 }

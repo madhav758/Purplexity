@@ -1,6 +1,6 @@
 
 import { createClient } from '@/lib/supabase/client';
-import { askQuestion, CONVERSATION_SAVED, newTurn, SIGNED_OUT, turnsFrom, type Turn } from '@/lib/answer';
+import { askQuestion, CONVERSATION_SAVED, newTurn, SIGNED_OUT, turnsFrom, type Source, type Turn } from '@/lib/answer';
 import { callBackend } from '@/lib/backend';
 import { useQuestionsLeft } from '@/lib/questionsLeft';
 import { QuestionsLeftNote } from '@/components/QuestionsLeftNote';
@@ -122,6 +122,44 @@ function getHostname(url: string) {
     try { return new URL(url).hostname.replace(/^www\./, ''); }
     catch { return url; }
 }
+function Citation({ source }: { source: Source }) {
+    return (
+        <a href={source.url} target="_blank" rel="noreferrer" title={source.title || source.url}
+            aria-label={`Source ${source.number}: ${source.title || getHostname(source.url)}`}
+            className="inline-block px-1 rounded hover:brightness-125"
+            style={{ marginLeft: 2, fontSize: "0.72em", lineHeight: 1.5, verticalAlign: "super", color: "hsl(270 80% 80%)", background: "rgba(139,92,246,0.18)", textDecoration: "none" }}
+        >
+            {source.number}
+        </a>
+    );
+}
+
+// Bold, italic, inline code and citations
+function renderInline(raw: string, sources: Source[]): React.ReactNode[] {
+    const parts: React.ReactNode[] = [];
+    const inlineRegex = /(`[^`]+`|\*\*[^*]+\*\*|\*[^*]+\*|\[[1-9]\d{0,2}\])/g;
+    let last = 0;
+    let match;
+    while ((match = inlineRegex.exec(raw)) !== null) {
+        if (match.index > last) parts.push(raw.slice(last, match.index));
+        const m = match[0];
+        if (m.startsWith("`"))
+            parts.push(<code key={match.index} style={{ background: "rgba(139,92,246,0.15)", borderRadius: 4, padding: "1px 5px", fontFamily: "monospace", fontSize: "0.88em", color: "hsl(270 70% 80%)" }}>{m.slice(1, -1)}</code>);
+        else if (m.startsWith("**"))
+            parts.push(<strong key={match.index} style={{ color: "hsl(0 0% 96%)", fontWeight: 600 }}>{renderInline(m.slice(2, -2), sources)}</strong>);
+        else if (m.startsWith("*"))
+            parts.push(<em key={match.index}>{renderInline(m.slice(1, -1), sources)}</em>);
+        else {
+            // Older answers can hold such a number without a source. It stays as text.
+            const source = sources.find(({ number }) => number === Number(m.slice(1, -1)));
+            parts.push(source ? <Citation key={match.index} source={source} /> : m);
+        }
+        last = match.index + m.length;
+    }
+    if (last < raw.length) parts.push(raw.slice(last));
+    return parts;
+}
+
 // ─── UI-only types ────────────────────────────────────────────────────────────
 type SidebarConversation = { id: string; title?: string; };
 
@@ -164,7 +202,7 @@ function Conversations() {
         // Not aborted when the user leaves, so the sidebar still updates when the answer is saved.
         const result = await askQuestion({
             token: session.access_token, query: question, conversationId, questionId: id,
-            onText: answer => updateTurn(id, { answer }),
+            onProgress: soFar => updateTurn(id, soFar),
         });
         updateTurn(id, result);
         if (query && result.state.status === "completed" && !hasLeft.current) {
@@ -235,10 +273,13 @@ function Conversations() {
 
     const initials = userEmail ? userEmail.slice(0, 2).toUpperCase() : "U";
 
-    // Simple markdown → JSX renderer (bold, italic, inline code, headings, bullets)
-    function renderMarkdown(text: string): React.ReactNode {
+    // Simple markdown → JSX renderer (headings, lists and inline styles)
+    function renderMarkdown(text: string, sources: Source[]): React.ReactNode {
         const lines = text.split("\n");
+        let inCodeBlock = false; // code can hold something that looks like a citation
         return lines.map((line, li) => {
+            const startedInCode = inCodeBlock;
+            if ((line.match(/```/g)?.length ?? 0) % 2) inCodeBlock = !inCodeBlock;
             // Heading
             const h3 = line.match(/^### (.+)/);
             const h2 = line.match(/^## (.+)/);
@@ -250,25 +291,7 @@ function Conversations() {
 
             const raw = h3?.[1] ?? h2?.[1] ?? h1?.[1] ?? bullet?.[1] ?? numbered?.[2] ?? line;
 
-            // Inline styles: bold, italic, inline code
-            const parts: React.ReactNode[] = [];
-            const inlineRegex = /(`[^`]+`|\*\*[^*]+\*\*|\*[^*]+\*)/g;
-            let last = 0;
-            let match;
-            while ((match = inlineRegex.exec(raw)) !== null) {
-                if (match.index > last) parts.push(raw.slice(last, match.index));
-                const m = match[0];
-                if (m.startsWith("`"))
-                    parts.push(<code key={match.index} style={{ background: "rgba(139,92,246,0.15)", borderRadius: 4, padding: "1px 5px", fontFamily: "monospace", fontSize: "0.88em", color: "hsl(270 70% 80%)" }}>{m.slice(1, -1)}</code>);
-                else if (m.startsWith("**"))
-                    parts.push(<strong key={match.index} style={{ color: "hsl(0 0% 96%)", fontWeight: 600 }}>{m.slice(2, -2)}</strong>);
-                else
-                    parts.push(<em key={match.index}>{m.slice(1, -1)}</em>);
-                last = match.index + m.length;
-            }
-            if (last < raw.length) parts.push(raw.slice(last));
-
-            const content = parts.length ? parts : raw;
+            const content = startedInCode || inCodeBlock ? raw : renderInline(raw, sources);
 
             if (h1) return <p key={li} style={{ fontWeight: 700, fontSize: "1.1em", color: "hsl(0 0% 96%)", margin: "8px 0 4px" }}>{content}</p>;
             if (h2) return <p key={li} style={{ fontWeight: 700, fontSize: "1.05em", color: "hsl(0 0% 94%)", margin: "8px 0 4px" }}>{content}</p>;
@@ -417,7 +440,7 @@ function Conversations() {
                                                 }}>
                                                 {state.status === "answering" && !answer
                                                     ? <TypingDots />
-                                                    : <>{answer && renderMarkdown(answer)}{state.status === "answering" && <StreamingCursor />}</>}
+                                                    : <>{answer && renderMarkdown(answer, sources)}{state.status === "answering" && <StreamingCursor />}</>}
 
                                                 {state.status === "failed" && (
                                                     <div className="flex flex-wrap items-center gap-3" style={{ marginTop: answer ? 12 : 0 }}>
@@ -434,20 +457,21 @@ function Conversations() {
                                                 )}
 
                                                 {/* Sources after answer */}
-                                                {sources.length > 0 && (
+                                                {answer && sources.length > 0 && state.status !== "answering" && (
                                                     <>
                                                         <hr style={{ margin: "12px 0 10px", border: "none", borderTop: "1px solid rgba(255,255,255,0.07)" }} />
                                                         <div className="flex flex-wrap items-center gap-2">
                                                             <span className="text-xs font-semibold uppercase tracking-widest" style={{ color: "hsl(240 5% 40%)" }}>Sources</span>
-                                                            {sources.map((src, si) => (
-                                                                <a key={si} href={src.url} target="_blank" rel="noreferrer"
+                                                            {sources.map(src => (
+                                                                <a key={src.number} href={src.url} target="_blank" rel="noreferrer" title={src.title}
                                                                     className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-xs transition-all duration-150"
                                                                     style={{ background: "rgba(139,92,246,0.08)", border: "1px solid rgba(139,92,246,0.16)", color: "hsl(270 60% 72%)", textDecoration: "none" }}
                                                                     onMouseEnter={e => { e.currentTarget.style.background = "rgba(139,92,246,0.16)"; e.currentTarget.style.borderColor = "rgba(139,92,246,0.30)"; }}
                                                                     onMouseLeave={e => { e.currentTarget.style.background = "rgba(139,92,246,0.08)"; e.currentTarget.style.borderColor = "rgba(139,92,246,0.16)"; }}
                                                                 >
-                                                                    <span style={{ opacity: 0.55 }}>[{si + 1}]</span>
-                                                                    {getHostname(src.url)}
+                                                                    <span style={{ opacity: 0.55 }}>[{src.number}]</span>
+                                                                    {src.title && <span className="truncate" style={{ maxWidth: 260 }}>{src.title}</span>}
+                                                                    <span style={{ opacity: src.title ? 0.55 : 1 }}>{getHostname(src.url)}</span>
                                                                 </a>
                                                             ))}
                                                         </div>

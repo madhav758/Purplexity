@@ -6,6 +6,7 @@ import { supabase } from "./client";
 import { prisma } from "./db";
 import type { Message, MessageStatus } from "./generated/prisma/client";
 import { answer, ANSWER_FAILED, parseAnswer, replay, type AnswerEvent } from "./answer";
+import type { Source } from "./citations";
 import { holdQuestion, waitUntilAnswered, questionsLeft, settleQuestion, startQuestion, type QuestionKey } from "./questions";
 import { log } from "node:console";
 // import { z } from "zod";
@@ -96,7 +97,7 @@ app.post(["/purplexity_ask", "/purplexity_ask/follow_up"], middleware, async (re
 
     // The browser can lose the connection after the answer was saved, and then ask again.
     const saved = messages.find((m) => m.questionId === questionId && m.role === "Assistant" && m.status === "Completed");
-    if (saved) return sendEvents(res, replay(saved.content));
+    if (saved) return sendEvents(res, replay(saved));
 
     const key = { userId, conversationId, questionId };
     const started = await startQuestion(key);
@@ -110,7 +111,7 @@ app.post(["/purplexity_ask", "/purplexity_ask/follow_up"], middleware, async (re
         await sendEvents(res, answer({
             query,
             history: answeredBefore(messages, questionId),
-            save: (content, status) => saveTurn({ key, askedAt: started.askedAt, query, content, status }),
+            save: (result) => saveTurn({ key, askedAt: started.askedAt, query, ...result }),
         }));
     } finally {
         stopHolding();
@@ -122,8 +123,8 @@ async function* answerToSameQuestion(key: QuestionKey): AsyncGenerator<AnswerEve
     try {
         if (await waitUntilAnswered(key)) {
             const { conversationId, questionId } = key;
-            const { content } = await prisma.message.findFirstOrThrow({ where: { conversationId, questionId, role: "Assistant" } });
-            return yield* replay(content);
+            const message = await prisma.message.findFirstOrThrow({ where: { conversationId, questionId, role: "Assistant" } });
+            return yield* replay(message);
         }
     } catch (error) {
         console.error("Waiting for the same question failed:", error);
@@ -161,8 +162,8 @@ async function sendEvents(res: express.Response, events: Iterable<AnswerEvent> |
 }
 
 // Safe to repeat: replaces a failed answer in place, and never changes a completed one.
-async function saveTurn({ key, askedAt, query, content, status }: {
-    key: QuestionKey; askedAt: Date; query: string; content: string; status: MessageStatus;
+async function saveTurn({ key, askedAt, query, content, sources, status }: {
+    key: QuestionKey; askedAt: Date; query: string; content: string; sources: Source[]; status: MessageStatus;
 }) {
     const { conversationId, userId, questionId } = key;
     const title = query.length > 60 ? query.slice(0, 60) + "..." : query;
@@ -173,13 +174,13 @@ async function saveTurn({ key, askedAt, query, content, status }: {
         await tx.message.createMany({
             data: [
                 { role: "User", content: query, conversationId, questionId },
-                { role: "Assistant", content, status, conversationId, questionId },
+                { role: "Assistant", content, sources, status, conversationId, questionId },
             ],
             skipDuplicates: true,
         });
         await tx.message.updateMany({
             where: { conversationId, questionId, role: "Assistant", status: "Failed" },
-            data: { content, status },
+            data: { content, sources, status },
         });
         await settleQuestion(tx, key, askedAt, status === "Completed");
     });

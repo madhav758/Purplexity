@@ -9,7 +9,7 @@ The maintained source for verifying what users can do in Purplexity. Read this i
   - `Why is the sky blue`, whose answer contains `ALPHA-ANSWER`
   - `How do tides work`, whose answer contains `BRAVO-ANSWER`
 - GitHub signs up `newcomer@verify.test`, who has none.
-- New answers read `STUB-ANSWER to "<your question>"` with two sources and two suggestions.
+- New answers read `STUB-ANSWER to "<your question>"` with two citations, two sources and two suggestions. The stub also sends a citation and a source that must not appear. See [Citations](./citations.md).
 
 ## Driving conventions
 
@@ -32,6 +32,7 @@ Each file has an H1, a one-paragraph description, then exactly four H2s: `Sub-fe
 
 - [Sign in and out](./auth.md)
 - [Ask a question](./ask.md)
+- [Citations and sources](./citations.md)
 - [Follow-up questions](./follow-up.md)
 - [Failed answers](./failed-answers.md)
 - [Daily question limit](./daily-limit.md)

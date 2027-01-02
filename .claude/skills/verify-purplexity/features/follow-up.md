@@ -28,4 +28,4 @@ Preconditions: signed in as the seeded user, baseline data. Open a conversation 
 
 - Suggestion ids are `#followup-<turn>-<n>`. Turns count every question in the conversation from 0, so the first follow-up in a seeded conversation is turn 1 and the second is turn 2. Wait for the right one.
 - For answers that fail, see [Failed answers](./failed-answers.md).
-- A reopened conversation shows no sources, because they are not saved.
+- For sources after reopening, see [Citations](./citations.md).

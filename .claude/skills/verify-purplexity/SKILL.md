@@ -1,6 +1,6 @@
 ---
 name: verify-purplexity
-description: Drives the real Purplexity web app (React frontend, Express backend, Postgres) in an isolated local instance and captures proof. Use to verify or reproduce UI or backend behavior, such as sign-in, asking a question, streaming answers, follow-ups, failed answers and retries, the daily question limit, a sleeping backend, and switching conversations, or before claiming a change works.
+description: Drives the real Purplexity web app (React frontend, Express backend, Postgres) in an isolated local instance and captures proof. Use to verify or reproduce UI or backend behavior, such as sign-in, asking a question, streaming answers, citations and sources, follow-ups, failed answers and retries, the daily question limit, a sleeping backend, and switching conversations, or before claiming a change works.
 ---
 
 # Verify Purplexity
@@ -47,6 +47,8 @@ verify expect 'text=seeded@verify.test'
 verify click 'role=button[name="How do tides work"]'
 verify expect 'main >> text=BRAVO-ANSWER'
 ```
+
+`opens <selector>` clicks a link and prints the address it opens in a new tab.
 
 `expect` and `gone` wait, and exit 1 on failure. Use them instead of sleeps. Run `verify` with no arguments for every command.
 

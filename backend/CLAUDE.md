@@ -22,7 +22,7 @@ A "Perplexity-clone" backend. `index.ts` holds the Express routes: sign-in, chec
 
 1. For a follow-up, ask the model to rewrite it as a standalone search query, using the earlier messages.
 2. Call Tavily (`@tavily/core`) with `searchDepth: "advanced"` to gather web results.
-3. Inject results + query into `PROMPT_TEMPLATE` from `prompt.ts`, after the earlier messages.
+3. Number the results that are web pages (`citations.ts`), and inject them + query into `PROMPT_TEMPLATE` from `prompt.ts`, after the earlier messages.
 4. Stream the model's answer via Vercel AI SDK's `streamText` (`ai` package). `model.ts` names the provider (OpenRouter), the model, its privacy rules and its length cap. Every model call uses it.
 5. Save the question and the answer together, then report that it is done.
 
@@ -45,15 +45,15 @@ Failed questions are never sent to the model as history.
 
 `answer()` yields typed events, and the route sends each one as `data: <json>` followed by a blank line:
 
-- `text`: the next piece of the answer. Join the pieces.
-- `sources`: the web pages found.
+- `text`: the next piece of the answer. Join the pieces. Citations look like `[1]` and always match a source.
+- `sources`: the web pages given to the model, each with `number`, `url` and `title`. Sent before the text, so that citations work while it arrives.
 - `followUps`: suggested questions.
 - `done`: the question and answer are already saved.
 - `error`: a plain sentence for the user. It replaces `done`. The cause is only logged.
 
 A `: ping` comment line is sent every 10 seconds, so the browser can tell a slow answer from a lost connection. The frontend gives up after 30 seconds of silence.
 
-`AnswerEvent` is declared in `answer.ts` and again in `frontend/src/lib/answer.ts`. Change both together.
+`AnswerEvent` is declared in `answer.ts`, and `Source` in `citations.ts`. Both are declared again in `frontend/src/lib/answer.ts`. Change both together.
 
 The system prompt (`prompt.ts`) instructs the model to emit a structured envelope, and messages are saved in this form:
 
@@ -61,6 +61,10 @@ The system prompt (`prompt.ts`) instructs the model to emit a structured envelop
 <ANSWER>...</ANSWER>
 <FOLLOW_UPS><question>...</question></FOLLOW_UPS>
 ```
+
+`cleanCitations` in `citations.ts` removes citations that match no source, before text is sent or saved. It leaves code in backticks alone. Citations are also removed from earlier answers sent to the model, because their numbers belong to other sources.
+
+Sources are saved in `Message.sources`, with their answer. It is empty when the search failed or found no web pages, and for answers saved before it existed.
 
 `parseAnswer` in `answer.ts` is the only code that reads these tags. `GET /conversation/:conversationId` uses it too, so clients get clean `content` and a `followUps` list on Assistant messages. A failed one also has `error`, the sentence to show.
 
@@ -72,7 +76,7 @@ Read messages in `id` order. The two rows of one save can share a `createdAt`.
 - Generated client output is `./generated/prisma` (not the default `node_modules/.prisma`), and is configured with `runtime = "bun"` + `engineType = "client"` — meaning it uses Prisma's driver-adapter mode, not the binary query engine.
 - The Postgres connection goes through `@prisma/adapter-pg` (`PrismaPg`) in `db.ts`, wired into `PrismaClient({ adapter })`. Import the client from `./db` (which imports from `./generated/prisma/client`), not directly from `@prisma/client`.
 - After editing `schema.prisma`, regenerate with `bun --bun run prisma generate` so `generated/prisma` stays in sync.
-- Apply new migrations with `bun --bun run prisma migrate deploy` before deploying a backend that needs them, and deploy the backend before the frontend. `20270101120000_add_message_status` and `20270101180000_add_asked_question` only add to existing data, so the previous backend keeps working after them.
+- Apply new migrations with `bun --bun run prisma migrate deploy` before deploying a backend that needs them, and deploy the backend before the frontend. `20270101120000_add_message_status`, `20270101180000_add_asked_question` and `20270102120000_add_message_sources` only add to existing data, so the previous backend keeps working after them.
 - Every table needs `ENABLE ROW LEVEL SECURITY` in the migration that creates it. Supabase's public key is in the frontend bundle, and can otherwise read and change the table. Add no policies: the backend owns the tables and is not affected. An API test checks every table.
 - `Message.status` matters only on Assistant messages. Messages saved before `questionId` existed have none, and are paired by position.
 
