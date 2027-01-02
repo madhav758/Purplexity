@@ -30,7 +30,8 @@ afterAll(async () => {
 const setClock = (time: string) => $`${verify} clock ${time}`.env(env).quiet();
 
 // Every test gets a day of its own, so questions from other tests never use up its limit.
-const firstDay = Date.parse("2027-02-01T12:00:00Z");
+// These days come after every date that a test sets itself.
+const firstDay = Date.parse("2028-01-01T12:00:00Z");
 let testsRun = 0;
 beforeEach(async () => {
     await setClock(new Date(firstDay + testsRun++ * 24 * 60 * 60 * 1000).toISOString());
@@ -156,6 +157,53 @@ test("a conversation saved in the old format is returned without tags, as comple
         { role: "User", content: "Why is the sky blue?", status: "Completed", questionId: null },
         { role: "Assistant", content: "ALPHA-ANSWER: Rayleigh scattering.", status: "Completed", questionId: null, followUps: ["Why are sunsets red?"], sources: [] },
     ]);
+});
+
+async function historyOf(token: string) {
+    const response = await fetch(`${api}/conversations`, { headers: { Authorization: token } });
+    expect(response.status).toBe(200);
+    return ((await response.json()) as { conversations: { id: string; title: string; slug: string }[] }).conversations;
+}
+
+// Conversations of the Google user, each with messages from the given dates. Returns their ids, in the given order.
+async function seedHistory(...conversations: { id: string; dates: string[] }[]) {
+    const owner = `(SELECT "userId" FROM "Conversation" WHERE id = '${SKY}')`;
+    await $`${verify} sql ${conversations.map(({ id, dates }) => `
+        INSERT INTO "Conversation" (id, title, slug, "userId") VALUES ('${id}', 'Title ${id}', 'slug-${id}', ${owner});
+        ${dates.map((date) => `INSERT INTO "Message" (content, role, "conversationId", "createdAt") VALUES ('text', 'User', '${id}', '${date}');`).join("\n")}`).join("\n")}`.env(env).quiet();
+    return conversations.map(({ id }) => id);
+}
+
+test("history lists the latest activity first, and conversations without messages last", async () => {
+    const token = await signIn("google");
+    const expected = await seedHistory(
+        { id: "history-c", dates: ["2025-01-01 10:00", "2025-06-01 10:00"] }, // started first, active last
+        { id: "history-a", dates: ["2025-05-01 10:00"] },
+        { id: "history-d", dates: ["2025-04-01 10:00"] }, // the same date as the next one
+        { id: "history-e", dates: ["2025-04-01 10:00"] },
+        { id: "history-b", dates: [] },
+    );
+
+    const history = (await historyOf(token)).filter(({ id }) => id.startsWith("history-"));
+
+    expect(history.map(({ id }) => id)).toEqual(expected);
+    expect(history[0]).toEqual({ id: "history-c", title: "Title history-c", slug: "slug-history-c" });
+    expect((await historyOf(token)).at(-1)!.id).toBe("history-b");
+});
+
+test("a follow-up moves an old conversation to the top of its owner's history only", async () => {
+    const [token, other] = [await signIn("google"), await signIn("github")];
+    const [old] = await seedHistory({ id: "old-conversation", dates: ["2024-01-01 10:00"] });
+    const othersBefore = await historyOf(other);
+    expect((await historyOf(token))[0]!.id).not.toBe(old!);
+
+    await messagesIn(old!, token); // opening it does not move it
+    expect((await historyOf(token))[0]!.id).not.toBe(old!);
+
+    await ask("/purplexity_ask", token, newQuestion("what about now", old));
+
+    expect((await historyOf(token))[0]!.id).toBe(old!);
+    expect(await historyOf(other)).toEqual(othersBefore);
 });
 
 test("the same question sent twice at once counts once and gives both callers one answer", async () => {
