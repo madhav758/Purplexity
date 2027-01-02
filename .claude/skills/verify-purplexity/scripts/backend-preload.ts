@@ -66,5 +66,13 @@ http.Server.prototype.emit = function (this: http.Server, event: any, ...args: a
     res.writeHead(429, { "x-render-routing": "hibernate-rate-limited" }).end();
     return true;
   }
+  const failFile = process.env.VERIFY_FAIL_CONVERSATION_FILE;
+  if (event === "request" && failFile && args[0].method === "GET" && /^\/conversation\/[^/]+$/.test(args[0].url) && fs.existsSync(failFile)) {
+    fs.unlinkSync(failFile);
+    const [req, res] = args;
+    console.log(`failed ${req.method} ${req.url} on request`);
+    res.writeHead(500, { "access-control-allow-origin": "*" }).end();
+    return true;
+  }
   return (emit as any).call(this, event, ...args);
 } as any;
