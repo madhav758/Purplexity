@@ -122,7 +122,6 @@ function getHostname(url: string) {
     try { return new URL(url).hostname.replace(/^www\./, ''); }
     catch { return url; }
 }
-// ─── UI-only types ────────────────────────────────────────────────────────────
 function Citation({ source }: { source: Source }) {
     return (
         <a href={source.url} target="_blank" rel="noreferrer" title={source.title || source.url}
@@ -161,6 +160,7 @@ function renderInline(raw: string, sources: Source[]): React.ReactNode[] {
     return parts;
 }
 
+// ─── UI-only types ────────────────────────────────────────────────────────────
 type SidebarConversation = { id: string; title?: string; };
 
 // ─── Main Component ───────────────────────────────────────────────────────────

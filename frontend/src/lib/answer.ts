@@ -39,7 +39,7 @@ export const newTurn = (id: string, question: string): Turn =>
 // Older messages have no questionId. There, an answer belongs to the question before it.
 export function turnsFrom(messages: SavedMessage[]): Turn[] {
     const turns: Turn[] = [];
-    for (const { id, role, content, questionId, sources, followUps = [], error } of messages) {
+    for (const { id, role, content, questionId, sources = [], followUps = [], error } of messages) {
         if (role === "User") {
             turns.push({ ...newTurn(questionId ?? String(id), content), state: { status: "completed" } });
             continue;

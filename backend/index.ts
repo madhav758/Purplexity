@@ -97,7 +97,7 @@ app.post(["/purplexity_ask", "/purplexity_ask/follow_up"], middleware, async (re
 
     // The browser can lose the connection after the answer was saved, and then ask again.
     const saved = messages.find((m) => m.questionId === questionId && m.role === "Assistant" && m.status === "Completed");
-    if (saved) return sendEvents(res, replay(saved.content, saved.sources as Source[]));
+    if (saved) return sendEvents(res, replay(saved));
 
     const key = { userId, conversationId, questionId };
     const started = await startQuestion(key);
@@ -111,7 +111,7 @@ app.post(["/purplexity_ask", "/purplexity_ask/follow_up"], middleware, async (re
         await sendEvents(res, answer({
             query,
             history: answeredBefore(messages, questionId),
-            save: (answer) => saveTurn({ key, askedAt: started.askedAt, query, ...answer }),
+            save: (result) => saveTurn({ key, askedAt: started.askedAt, query, ...result }),
         }));
     } finally {
         stopHolding();
@@ -123,8 +123,8 @@ async function* answerToSameQuestion(key: QuestionKey): AsyncGenerator<AnswerEve
     try {
         if (await waitUntilAnswered(key)) {
             const { conversationId, questionId } = key;
-            const { content, sources } = await prisma.message.findFirstOrThrow({ where: { conversationId, questionId, role: "Assistant" } });
-            return yield* replay(content, sources as Source[]);
+            const message = await prisma.message.findFirstOrThrow({ where: { conversationId, questionId, role: "Assistant" } });
+            return yield* replay(message);
         }
     } catch (error) {
         console.error("Waiting for the same question failed:", error);

@@ -8,6 +8,7 @@ Cite the web search results. Each one has a number.
 - If several results support the claim, write each number separately, like this: [1][3]
 - Only use numbers from the web search results given with the current query. Never invent a number.
 - Do not cite anything for what you already know.
+- Put code, and lists or ranges of numbers in square brackets, inside backticks, so that they are not read as citations.
 - Do not write your own list of sources, and do not cite in the follow up questions.
 
 The response needs to be structured like this -

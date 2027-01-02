@@ -45,10 +45,10 @@ function withoutPartialTag(text: string) {
 }
 
 // The events for an answer that is already saved.
-export function replay(content: string, sources: Source[]): AnswerEvent[] {
+export function replay({ content, sources }: Pick<Message, "content" | "sources">): AnswerEvent[] {
     const { text, followUps } = parseAnswer(content);
     return [
-        { type: "sources", sources },
+        { type: "sources", sources: sources as Source[] },
         { type: "text", text },
         { type: "followUps", questions: followUps },
         { type: "done" },
@@ -64,8 +64,8 @@ export async function* answer({ query, history: earlier, save }: {
 }): AsyncGenerator<AnswerEvent> {
     let content = "";
     let sources: Source[] = [];
-    // Their citations refer to other sources than the ones found for this question.
-    const history = earlier.map(({ role, content }) => ({ role, content: cleanCitations(content, []) }));
+    // Citations in earlier answers refer to other sources than the ones found for this question.
+    const history = earlier.map(({ role, content }) => ({ role, content: role === "Assistant" ? cleanCitations(content, []) : content }));
     const stalled = new AbortController();
     let stallTimer: NodeJS.Timeout | undefined;
     try {
@@ -106,7 +106,7 @@ export async function* answer({ query, history: earlier, save }: {
             content += part.text;
             const { text } = parseAnswer(cleanCitations(content, sources, false), false);
             if (text.length > sent) yield { type: "text", text: text.slice(sent) };
-            sent = text.length;
+            sent = Math.max(sent, text.length); // removing a citation can uncover a partial tag, which shortens the text
         }
 
         content = cleanCitations(content, sources);

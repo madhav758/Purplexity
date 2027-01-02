@@ -53,7 +53,7 @@ Failed questions are never sent to the model as history.
 
 A `: ping` comment line is sent every 10 seconds, so the browser can tell a slow answer from a lost connection. The frontend gives up after 30 seconds of silence.
 
-`AnswerEvent` is declared in `answer.ts` and again in `frontend/src/lib/answer.ts`. Change both together.
+`AnswerEvent` is declared in `answer.ts`, and `Source` in `citations.ts`. Both are declared again in `frontend/src/lib/answer.ts`. Change both together.
 
 The system prompt (`prompt.ts`) instructs the model to emit a structured envelope, and messages are saved in this form:
 
@@ -62,9 +62,9 @@ The system prompt (`prompt.ts`) instructs the model to emit a structured envelop
 <FOLLOW_UPS><question>...</question></FOLLOW_UPS>
 ```
 
-`cleanCitations` in `citations.ts` removes citations that match no source, before text is sent or saved. It leaves code alone. Citations are also removed from earlier answers sent to the model, because their numbers belong to other sources.
+`cleanCitations` in `citations.ts` removes citations that match no source, before text is sent or saved. It leaves code in backticks alone. Citations are also removed from earlier answers sent to the model, because their numbers belong to other sources.
 
-Sources are saved in `Message.sources`, with their answer. It is empty for answers saved before it existed.
+Sources are saved in `Message.sources`, with their answer. It is empty when the search failed or found no web pages, and for answers saved before it existed.
 
 `parseAnswer` in `answer.ts` is the only code that reads these tags. `GET /conversation/:conversationId` uses it too, so clients get clean `content` and a `followUps` list on Assistant messages. A failed one also has `error`, the sentence to show.
 

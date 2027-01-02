@@ -1,4 +1,5 @@
-// A web page given to the model for an answer. Citations in the answer, such as [1], use its number.
+// A web page given to the model for an answer. Also declared in frontend/src/lib/answer.ts.
+// Citations in the answer, such as [1], use its number.
 export type Source = { number: number; url: string; title: string };
 
 // Numbers the search results that are web pages. The model and the user see the same numbers.
@@ -9,7 +10,8 @@ export function numberSources<T extends { url: string; title: string }>(results:
 }
 
 const CODE = "```[\\s\\S]*?(?:```|$)|`[^`\\n]*`";
-const CITATION = "([ \\t]*)\\[(\\d{1,3}(?:[ \\t]*,[ \\t]*\\d{1,3})*)\\]";
+// Sources start at 1, so "list[0]" and "[0, 1]" are ordinary text.
+const CITATION = "([ \\t]*)\\[([1-9]\\d{0,2}(?:[ \\t]*,[ \\t]*[1-9]\\d{0,2})*)\\]";
 // The start of a citation or of inline code, which could still turn out to hold something like a citation.
 const UNFINISHED = "`[^`\\n]*$|\\[[\\d, \\t]*$";
 const FINISHED_TEXT = new RegExp(`(${CODE})|${CITATION}`, "g");

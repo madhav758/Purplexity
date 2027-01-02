@@ -308,6 +308,22 @@ test("sources are numbered for the model, saved with the answer, and citations t
     for (const earlier of earlierAnswers) expect(earlier).not.toMatch(/ \[\d/);
 });
 
+test("brackets in the user's own question reach a follow-up unchanged, and streamed text matches saved text", async () => {
+    const token = await signIn("google");
+    // The stub repeats the question, in pieces that end just after "< " and just after the last "[9]".
+    const first = newQuestion("sort two < [9][9][9][9] of [3, 1] from list[0]");
+
+    const { texts, savedAtDone } = await ask("/purplexity_ask", token, first);
+
+    expect(texts.join("")).toBe(savedAtDone[1]!.content);
+    expect(texts.join("")).toContain('"sort two < of [1] from list[0]"');
+    const before = (await modelRequests()).length;
+    await ask("/purplexity_ask", token, newQuestion("now backwards", first.conversationId));
+    const requests = (await modelRequests()).slice(before);
+    expect(requests.length).toBe(2);
+    for (const request of requests) expect(JSON.stringify(request)).toContain(first.query);
+});
+
 test("resending an answered question replays the saved answer without a model call", async () => {
     const token = await signIn("google");
     const conversationId = crypto.randomUUID();
