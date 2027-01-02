@@ -1,6 +1,6 @@
 
 import { createClient } from '@/lib/supabase/client';
-import { askQuestion, CONVERSATION_SAVED, newTurn, SIGNED_OUT, turnsFrom, type Source, type Turn } from '@/lib/answer';
+import { askQuestion, requestStop, CONVERSATION_SAVED, newTurn, SIGNED_OUT, turnsFrom, type Source, type Turn } from '@/lib/answer';
 import { callBackend } from '@/lib/backend';
 import { useQuestionsLeft } from '@/lib/questionsLeft';
 import { QuestionsLeftNote } from '@/components/QuestionsLeftNote';
@@ -64,6 +64,14 @@ function ArrowIcon() {
         <svg width="18" height="18" viewBox="0 0 24 24" fill="none" aria-hidden="true">
             <path d="M5 12h14M13 6l6 6-6 6" stroke="currentColor" strokeWidth="2.2"
                 strokeLinecap="round" strokeLinejoin="round" />
+        </svg>
+    );
+}
+
+function StopIcon() {
+    return (
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+            <rect x="5" y="5" width="14" height="14" rx="2" />
         </svg>
     );
 }
@@ -176,6 +184,8 @@ function Conversations() {
     const { questionsLeft, noneLeft, recheck } = useQuestionsLeft();
     const isAnswering = turns.some(t => t.state.status === "answering");
     const hasLeft = useRef(false);
+    const answeringId = useRef<string | null>(null);
+    const [isStopping, setIsStopping] = useState(false);
 
     useEffect(() => {
         hasLeft.current = false;
@@ -194,19 +204,39 @@ function Conversations() {
     // Asks a new question, or asks again when a turn with this id is already shown.
     async function answerTurn(id: string, question: string) {
         const turn = newTurn(id, question);
+        answeringId.current = id;
+        setIsStopping(false);
         setTurns(prev => prev.some(t => t.id === id) ? prev.map(t => t.id === id ? turn : t) : [...prev, turn]);
 
         const { data: { session } } = await Supabase.auth.getSession();
-        if (!session) return updateTurn(id, { state: { status: "failed", message: SIGNED_OUT } });
+        if (!session) return endTurn(id, { state: { status: "failed", message: SIGNED_OUT } });
 
         // Not aborted when the user leaves, so the sidebar still updates when the answer is saved.
         const result = await askQuestion({
             token: session.access_token, query: question, conversationId, questionId: id,
             onProgress: soFar => updateTurn(id, soFar),
         });
-        updateTurn(id, result);
-        if (query && result.state.status === "completed" && !hasLeft.current) {
+        endTurn(id, result);
+        if (query && result.state.status !== "failed" && !hasLeft.current) {
             navigate(`/conversation/${conversationId}`, { replace: true });
+        }
+    }
+
+    function endTurn(id: string, result: Partial<Turn>) {
+        answeringId.current = null;
+        updateTurn(id, result);
+    }
+
+    // The answer ends through askQuestion(), once the backend has saved what arrived.
+    async function stopAnswering() {
+        const id = answeringId.current;
+        if (!id) return;
+        setIsStopping(true);
+        const { data: { session } } = await Supabase.auth.getSession();
+        if (!session) return setIsStopping(false);
+        // The question itself can still be on its way to the backend, so ask until the answer ends.
+        while (answeringId.current === id && !(await requestStop({ token: session.access_token, conversationId, questionId: id }))) {
+            await new Promise(resolve => setTimeout(resolve, 1000));
         }
     }
 
@@ -456,6 +486,10 @@ function Conversations() {
                                                     </div>
                                                 )}
 
+                                                {state.status === "stopped" && (
+                                                    <p className="text-xs" style={{ margin: answer ? "12px 0 0" : 0, color: "hsl(240 5% 58%)" }}>You stopped this answer.</p>
+                                                )}
+
                                                 {/* Sources after answer */}
                                                 {answer && sources.length > 0 && state.status !== "answering" && (
                                                     <>
@@ -542,31 +576,45 @@ function Conversations() {
                                     }
                                 }}
                             />
-                            <button
-                                id="btn-followup-submit"
-                                disabled={!followUpInput.trim() || isAnswering || noneLeft}
-                                onClick={() => askFollowUp(followUpInput)}
-                                className="absolute right-3 flex items-center justify-center w-9 h-9 rounded-xl transition-all duration-200 cursor-pointer disabled:opacity-30 disabled:cursor-not-allowed"
-                                style={{
-                                    top: "50%",
-                                    transform: "translateY(-50%)",
-                                    background: "linear-gradient(135deg, hsl(270 80% 55%), hsl(240 70% 50%))",
-                                    color: "white",
-                                    boxShadow: followUpInput.trim() ? "0 0 16px rgba(139,92,246,0.4)" : "none",
-                                }}
-                                onMouseEnter={e => {
-                                    if (followUpInput.trim()) {
-                                        e.currentTarget.style.transform = "translateY(-50%) scale(1.08)";
-                                        e.currentTarget.style.boxShadow = "0 0 24px rgba(139,92,246,0.6)";
-                                    }
-                                }}
-                                onMouseLeave={e => {
-                                    e.currentTarget.style.transform = "translateY(-50%)";
-                                    e.currentTarget.style.boxShadow = followUpInput.trim() ? "0 0 16px rgba(139,92,246,0.4)" : "none";
-                                }}
-                            >
-                                <ArrowIcon />
-                            </button>
+                            {isAnswering ? (
+                                <button
+                                    id="btn-stop"
+                                    onClick={stopAnswering}
+                                    disabled={isStopping}
+                                    aria-label="Stop answering"
+                                    title="Stop answering"
+                                    className="absolute right-3 flex items-center justify-center w-9 h-9 rounded-xl transition-all duration-200 cursor-pointer hover:brightness-125 disabled:opacity-40 disabled:cursor-not-allowed"
+                                    style={{ top: "50%", transform: "translateY(-50%)", color: "hsl(0 0% 92%)", background: "rgba(139,92,246,0.25)", border: "1px solid rgba(139,92,246,0.45)" }}
+                                >
+                                    <StopIcon />
+                                </button>
+                            ) : (
+                                <button
+                                    id="btn-followup-submit"
+                                    disabled={!followUpInput.trim() || noneLeft}
+                                    onClick={() => askFollowUp(followUpInput)}
+                                    className="absolute right-3 flex items-center justify-center w-9 h-9 rounded-xl transition-all duration-200 cursor-pointer disabled:opacity-30 disabled:cursor-not-allowed"
+                                    style={{
+                                        top: "50%",
+                                        transform: "translateY(-50%)",
+                                        background: "linear-gradient(135deg, hsl(270 80% 55%), hsl(240 70% 50%))",
+                                        color: "white",
+                                        boxShadow: followUpInput.trim() ? "0 0 16px rgba(139,92,246,0.4)" : "none",
+                                    }}
+                                    onMouseEnter={e => {
+                                        if (followUpInput.trim()) {
+                                            e.currentTarget.style.transform = "translateY(-50%) scale(1.08)";
+                                            e.currentTarget.style.boxShadow = "0 0 24px rgba(139,92,246,0.6)";
+                                        }
+                                    }}
+                                    onMouseLeave={e => {
+                                        e.currentTarget.style.transform = "translateY(-50%)";
+                                        e.currentTarget.style.boxShadow = followUpInput.trim() ? "0 0 16px rgba(139,92,246,0.4)" : "none";
+                                    }}
+                                >
+                                    <ArrowIcon />
+                                </button>
+                            )}
                         </div>
                         <QuestionsLeftNote questionsLeft={questionsLeft} />
                     </div>

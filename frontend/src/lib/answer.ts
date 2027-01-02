@@ -9,6 +9,7 @@ export type AnswerEvent =
     | { type: "sources"; sources: Source[] }
     | { type: "followUps"; questions: string[] }
     | { type: "done" }
+    | { type: "stopped" }
     | { type: "error"; message: string };
 
 export const CONVERSATION_SAVED = "conversation-saved";
@@ -20,7 +21,7 @@ export type Turn = {
     answer: string;
     sources: Source[];
     followUps: string[];
-    state: { status: "answering" } | { status: "completed" } | { status: "failed"; message: string };
+    state: { status: "answering" } | { status: "completed" } | { status: "stopped" } | { status: "failed"; message: string };
 };
 
 type SavedMessage = {
@@ -28,6 +29,7 @@ type SavedMessage = {
     role: "User" | "Assistant";
     content: string;
     questionId: string | null;
+    status: "Completed" | "Failed" | "Stopped";
     sources: Source[];
     followUps?: string[];
     error?: string;
@@ -39,7 +41,7 @@ export const newTurn = (id: string, question: string): Turn =>
 // Older messages have no questionId. There, an answer belongs to the question before it.
 export function turnsFrom(messages: SavedMessage[]): Turn[] {
     const turns: Turn[] = [];
-    for (const { id, role, content, questionId, sources = [], followUps = [], error } of messages) {
+    for (const { id, role, content, questionId, status, sources = [], followUps = [], error } of messages) {
         if (role === "User") {
             turns.push({ ...newTurn(questionId ?? String(id), content), state: { status: "completed" } });
             continue;
@@ -49,6 +51,7 @@ export function turnsFrom(messages: SavedMessage[]): Turn[] {
         turn.answer = content;
         turn.sources = sources;
         turn.followUps = followUps;
+        if (status === "Stopped") turn.state = { status: "stopped" };
         if (error) turn.state = { status: "failed", message: error };
     }
     return turns;
@@ -61,7 +64,7 @@ const REQUEST_REFUSED = "Something went wrong. Please try again.";
 
 const SILENCE_MS = 30_000; // the backend sends something at least every 10 seconds
 
-// Asks a question and resolves once the answer is complete and saved, or has failed. Never rejects.
+// Asks a question and resolves once the answer is complete and saved, was stopped, or has failed. Never rejects.
 // `onProgress` gets the sources and all the text so far, at most once per screen refresh.
 export async function askQuestion({ token, query, conversationId, questionId, onProgress }: {
     token: string;
@@ -116,6 +119,9 @@ export async function askQuestion({ token, query, conversationId, questionId, on
                 case "done":
                     window.dispatchEvent(new Event(CONVERSATION_SAVED));
                     return { answer: text, sources, followUps, state: { status: "completed" } };
+                case "stopped":
+                    window.dispatchEvent(new Event(CONVERSATION_SAVED));
+                    return { answer: text, sources, state: { status: "stopped" } };
             }
         }
     } catch (error) {
@@ -126,6 +132,25 @@ export async function askQuestion({ token, query, conversationId, questionId, on
         window.dispatchEvent(new Event(QUESTION_ENDED));
     }
     return failed(CONNECTION_LOST);
+}
+
+// Resolves to whether the answer was still running, and is now stopping. askQuestion() then ends by itself.
+export async function requestStop({ token, conversationId, questionId }: {
+    token: string;
+    conversationId: string;
+    questionId: string;
+}): Promise<boolean> {
+    try {
+        const response = await callBackend("/purplexity_ask/stop", {
+            method: "POST",
+            headers: { Authorization: token, "Content-Type": "application/json" },
+            body: JSON.stringify({ conversationId, questionId }),
+        });
+        return response.ok && (await response.json()).stopped;
+    } catch (error) {
+        console.error("Stopping failed:", error);
+        return false;
+    }
 }
 
 async function* readEvents(body: ReadableStream<Uint8Array>, onBytes: () => void): AsyncGenerator<AnswerEvent> {

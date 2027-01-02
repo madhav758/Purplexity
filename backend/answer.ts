@@ -13,6 +13,7 @@ export type AnswerEvent =
     | { type: "sources"; sources: Source[] }
     | { type: "followUps"; questions: string[] }
     | { type: "done" }
+    | { type: "stopped" }
     | { type: "error"; message: string };
 
 export const ANSWER_FAILED = "Something went wrong while answering. Please try again.";
@@ -45,8 +46,11 @@ function withoutPartialTag(text: string) {
 }
 
 // The events for an answer that is already saved.
-export function replay({ content, sources }: Pick<Message, "content" | "sources">): AnswerEvent[] {
+export function replay({ content, sources, status }: Pick<Message, "content" | "sources" | "status">): AnswerEvent[] {
     const { text, followUps } = parseAnswer(content);
+    if (status === "Stopped") {
+        return [{ type: "sources", sources: sources as Source[] }, { type: "text", text }, { type: "stopped" }];
+    }
     return [
         { type: "sources", sources: sources as Source[] },
         { type: "text", text },
@@ -56,10 +60,11 @@ export function replay({ content, sources }: Pick<Message, "content" | "sources"
 }
 
 // Answers a question from a web search. `save` gets the model's output with its tags, even after a failure,
-// and finishes before "done" or "error" is sent.
-export async function* answer({ query, history: earlier, save }: {
+// and finishes before "done", "stopped" or "error" is sent. Aborting `stop` ends the work and keeps the text so far.
+export async function* answer({ query, history: earlier, stop, save }: {
     query: string;
     history: History;
+    stop: AbortSignal;
     save: (answer: { content: string; sources: Source[]; status: MessageStatus }) => Promise<unknown>;
 }): AsyncGenerator<AnswerEvent> {
     let content = "";
@@ -69,11 +74,13 @@ export async function* answer({ query, history: earlier, save }: {
     const stalled = new AbortController();
     let stallTimer: NodeJS.Timeout | undefined;
     try {
-        const searchQuery = history.length ? await rewriteForSearch(query, history) : query;
+        const searchQuery = history.length ? await rewriteForSearch(query, history, stop) : query;
+        stop.throwIfAborted();
         const { results } = await Promise.race([
             client.search(searchQuery, { searchDepth: "advanced", timeout: STALL_MS / 1000 }),
             // Tavily's own timeout starts again with every byte it receives.
             Bun.sleep(STALL_MS).then(() => { throw new Error(`Search took longer than ${STALL_MS} ms`); }),
+            new Promise<never>((_, reject) => stop.addEventListener("abort", () => reject(stop.reason), { once: true })),
         ]);
 
         const numbered = numberSources(results);
@@ -93,7 +100,7 @@ export async function* answer({ query, history: earlier, save }: {
             model,
             system: SYSTEM_PROMPT,
             messages,
-            abortSignal: stalled.signal,
+            abortSignal: AbortSignal.any([stalled.signal, stop]),
             onError() {}, // logged below; the default also logs the whole prompt
         });
 
@@ -101,6 +108,7 @@ export async function* answer({ query, history: earlier, save }: {
         for await (const part of fullStream) {
             stallTimer.refresh();
             if (part.type === "error") throw part.error; // textStream would hide this
+            if (part.type === "abort") stop.throwIfAborted();
             if (part.type === "abort") throw new Error(`The model sent nothing for ${STALL_MS} ms`);
             if (part.type !== "text-delta") continue;
             content += part.text;
@@ -117,10 +125,22 @@ export async function* answer({ query, history: earlier, save }: {
         await save({ content, sources, status: "Completed" });
         yield { type: "done" };
     } catch (error) {
+        const arrived = cleanCitations(content, sources, false);
+        if (stop.aborted) {
+            const { text } = parseAnswer(arrived, false);
+            try {
+                // Closes the tag the model did not get to, so that it reads like any other answer.
+                await save({ content: text && `<ANSWER>\n${text}\n</ANSWER>`, sources, status: "Stopped" });
+                yield { type: "stopped" };
+                return;
+            } catch (saveError) {
+                error = saveError;
+            }
+        }
         // Only the stack: error objects from the model provider also carry the user's question.
         console.error("Answer failed:", error instanceof Error ? error.stack : error);
         try {
-            await save({ content: cleanCitations(content, sources, false), sources, status: "Failed" });
+            await save({ content: arrived, sources, status: "Failed" });
         } catch (saveError) {
             console.error("Saving the failed answer failed:", saveError instanceof Error ? saveError.stack : saveError);
         }
@@ -130,7 +150,7 @@ export async function* answer({ query, history: earlier, save }: {
     }
 }
 
-async function rewriteForSearch(query: string, history: History) {
+async function rewriteForSearch(query: string, history: History, stop: AbortSignal) {
     const { text } = await generateText({
         model,
         system: SYSTEM_PROMPT_FOLLOWUP,
@@ -138,6 +158,7 @@ async function rewriteForSearch(query: string, history: History) {
             .replace("{{PREVIOUS_CONVERSATION}}", history.map(({ role, content }) => `${role}: ${content}`).join("\n"))
             .replace("{{USER_QUERY}}", query),
         timeout: STALL_MS,
+        abortSignal: stop,
     });
     return text;
 }
