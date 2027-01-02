@@ -125,6 +125,7 @@ console.log(`📄 Found ${entrypoints.length} HTML ${entrypoints.length === 1 ? 
 const result = await Bun.build({
   entrypoints,
   outdir,
+  publicPath: "/", // pages such as /conversation/<id> would look for relative files in /conversation/
   plugins: [plugin],
   minify: true,
   target: "browser",
