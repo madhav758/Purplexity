@@ -10,8 +10,10 @@ import { createRoot } from "react-dom/client";
 import "./index.css";
 import App from "./App";
 import { wakeBackend } from "./lib/backend";
+import { watchSession } from "./lib/session";
 
 wakeBackend(); // so it is ready by the time the user asks something
+watchSession();
 
 const elem = document.getElementById("root")!;
 const app = (
