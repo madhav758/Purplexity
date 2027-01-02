@@ -311,12 +311,12 @@ test("sources are numbered for the model, saved with the answer, and citations t
 test("brackets in the user's own question reach a follow-up unchanged, and streamed text matches saved text", async () => {
     const token = await signIn("google");
     // The stub repeats the question, in pieces that end just after "< " and just after the last "[9]".
-    const first = newQuestion("sort two < [9][9][9][9] of [3, 1] from list[0]");
+    const first = newQuestion("sort two < [9][9][9][9] of [3, 1] from list[0] and ``arr[9]``");
 
     const { texts, savedAtDone } = await ask("/purplexity_ask", token, first);
 
     expect(texts.join("")).toBe(savedAtDone[1]!.content);
-    expect(texts.join("")).toContain('"sort two < of [1] from list[0]"');
+    expect(texts.join("")).toContain('"sort two < of [1] from list[0] and ``arr[9]``"');
     const before = (await modelRequests()).length;
     await ask("/purplexity_ask", token, newQuestion("now backwards", first.conversationId));
     const requests = (await modelRequests()).slice(before);

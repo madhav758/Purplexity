@@ -9,11 +9,12 @@ export function numberSources<T extends { url: string; title: string }>(results:
         .map((result, i) => ({ number: i + 1, ...result }));
 }
 
-const CODE = "```[\\s\\S]*?(?:```|$)|`[^`\\n]*`";
+// Code between three, two or one backticks.
+const CODE = "```[\\s\\S]*?(?:```|$)|``(?:[^`\\n]|`(?!`))+``|`[^`\\n]+`";
 // Sources start at 1, so "list[0]" and "[0, 1]" are ordinary text.
-const CITATION = "([ \\t]*)\\[([1-9]\\d{0,2}(?:[ \\t]*,[ \\t]*[1-9]\\d{0,2})*)\\]";
+const CITATION = "([ \\t]{0,4})\\[([1-9]\\d{0,2}(?:[ \\t]*,[ \\t]*[1-9]\\d{0,2})*)\\]";
 // The start of a citation or of inline code, which could still turn out to hold something like a citation.
-const UNFINISHED = "`[^`\\n]*$|\\[[\\d, \\t]*$";
+const UNFINISHED = "``(?:[^`\\n]|`(?!`))*$|`[^`\\n]*$|\\[[\\d, \\t]*$";
 const FINISHED_TEXT = new RegExp(`(${CODE})|${CITATION}`, "g");
 const ARRIVING_TEXT = new RegExp(`(${CODE})|${CITATION}|${UNFINISHED}`, "g");
 

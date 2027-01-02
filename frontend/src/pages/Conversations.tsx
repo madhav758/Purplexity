@@ -137,7 +137,7 @@ function Citation({ source }: { source: Source }) {
 // Bold, italic, inline code and citations
 function renderInline(raw: string, sources: Source[]): React.ReactNode[] {
     const parts: React.ReactNode[] = [];
-    const inlineRegex = /(`[^`]+`|\*\*[^*]+\*\*|\*[^*]+\*|\[\d+\])/g;
+    const inlineRegex = /(`[^`]+`|\*\*[^*]+\*\*|\*[^*]+\*|\[[1-9]\d{0,2}\])/g;
     let last = 0;
     let match;
     while ((match = inlineRegex.exec(raw)) !== null) {
@@ -278,7 +278,8 @@ function Conversations() {
         const lines = text.split("\n");
         let inCodeBlock = false; // code can hold something that looks like a citation
         return lines.map((line, li) => {
-            if (line.trimStart().startsWith("```")) inCodeBlock = !inCodeBlock;
+            const startedInCode = inCodeBlock;
+            if ((line.match(/```/g)?.length ?? 0) % 2) inCodeBlock = !inCodeBlock;
             // Heading
             const h3 = line.match(/^### (.+)/);
             const h2 = line.match(/^## (.+)/);
@@ -290,7 +291,7 @@ function Conversations() {
 
             const raw = h3?.[1] ?? h2?.[1] ?? h1?.[1] ?? bullet?.[1] ?? numbered?.[2] ?? line;
 
-            const content = inCodeBlock ? raw : renderInline(raw, sources);
+            const content = startedInCode || inCodeBlock ? raw : renderInline(raw, sources);
 
             if (h1) return <p key={li} style={{ fontWeight: 700, fontSize: "1.1em", color: "hsl(0 0% 96%)", margin: "8px 0 4px" }}>{content}</p>;
             if (h2) return <p key={li} style={{ fontWeight: 700, fontSize: "1.05em", color: "hsl(0 0% 94%)", margin: "8px 0 4px" }}>{content}</p>;
