@@ -43,7 +43,9 @@ Each user can ask `QUESTIONS_PER_DAY` questions, set in `questions.ts`. Days sta
 
 Failed questions are never sent to the model as history. Stopped ones are, if any text arrived.
 
-`POST /purplexity_ask/stop` takes `conversationId` and `questionId`, and ends that answer if the same user asked it. It returns `stopped: false` when no such answer is running. Running answers are kept in memory, so this needs a single backend process. Closing the connection does not stop an answer.
+`POST /purplexity_ask/stop` takes `conversationId` and `questionId`, and ends that answer if the same user asked it, unless it is already being saved. It returns `stopped: false` when no such answer is running. Running answers are kept in memory, so this needs a single backend process. Closing the connection does not stop an answer.
+
+Stopping cancels our request, but may not save money. `zdr: true` in `model.ts` leaves only Google and Amazon Bedrock for Claude Sonnet 5.6, and OpenRouter cannot cancel a call on either, so the full answer may still be charged (checked 2027-01-02). We chose privacy over that saving.
 
 `answer()` yields typed events, and the route sends each one as `data: <json>` followed by a blank line:
 

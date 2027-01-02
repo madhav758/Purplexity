@@ -8,7 +8,9 @@ import { CONVERSATIONS } from "../../.claude/skills/verify-purplexity/scripts/fi
 
 const verify = join(import.meta.dir, "../../.claude/skills/verify-purplexity/scripts/verify.mjs");
 const run = `api-test-${process.pid}`;
-const env = { ...process.env, VERIFY_RUN: run, STUB_CHUNK_MS: "1", ANSWER_STALL_MS: "1000" };
+// How long the backend waits for a silent search or model.
+const STALL_MS = 1000;
+const env = { ...process.env, VERIFY_RUN: run, STUB_CHUNK_MS: "1", ANSWER_STALL_MS: String(STALL_MS) };
 let api: string;
 let stub: string;
 const SKY = CONVERSATIONS[0]!.id; // seeded, owned by the Google user
@@ -436,8 +438,8 @@ async function stop(token: string, { conversationId, questionId }: { conversatio
 
 const cancelledModelCalls = async () => Number(await (await fetch(`${stub}/cancelled-model-calls`)).text());
 
-// A stop that does nothing would still end when the backend gives up on the silent search or model, after a second.
-const PROMPT_MS = 700;
+// A stop that does nothing would still end when the backend gives up on the silent search or model, so a real one must be faster.
+const STOPS_WITHIN_MS = STALL_MS * 0.7;
 
 test("stopping partway ends the model call, keeps the text so far, and counts", async () => {
     const token = await signIn("google");
@@ -453,7 +455,7 @@ test("stopping partway ends the model call, keeps the text so far, and counts", 
         stopping = stop(token, first);
     });
 
-    expect(performance.now() - stoppedAt).toBeLessThan(PROMPT_MS);
+    expect(performance.now() - stoppedAt).toBeLessThan(STOPS_WITHIN_MS);
     expect(await stopping).toBe(true);
     expect(texts.join("")).toBe(`STUB-PARTIAL to "${first.query}", cut off here [1]`);
     expect(rest).toEqual([{ type: "sources", sources: SOURCES }, { type: "stopped" }]);
@@ -473,10 +475,10 @@ test("stopping partway ends the model call, keeps the text so far, and counts", 
     expect((await questionsLeft(token)).left).toBe(3);
 });
 
-for (const { kind, during, followUp } of [
-    { kind: "silent-search", during: "the search", followUp: false },
-    { kind: "silent", during: "the model's first words", followUp: false },
-    { kind: "silent", during: "the search rewrite of a follow-up", followUp: true },
+for (const { kind, during, followUp, afterSearch } of [
+    { kind: "silent-search", during: "the search", followUp: false, afterSearch: false },
+    { kind: "silent", during: "the model's first words", followUp: false, afterSearch: true },
+    { kind: "silent", during: "the search rewrite of a follow-up", followUp: true, afterSearch: false },
 ]) {
     test(`stopping during ${during} leaves the conversation usable`, async () => {
         const token = await signIn("google");
@@ -487,12 +489,12 @@ for (const { kind, during, followUp } of [
 
         await failNext(kind);
         const asking = ask("/purplexity_ask", token, question, (event) => { if (event.type === "sources") searched.resolve(); });
-        if (during === "the model's first words") await searched.promise;
+        if (afterSearch) await searched.promise;
         while (!(await stop(token, question))) await Bun.sleep(20);
         const stoppedAt = performance.now();
         const { texts, rest, savedAtDone } = await asking;
 
-        expect(performance.now() - stoppedAt).toBeLessThan(PROMPT_MS);
+        expect(performance.now() - stoppedAt).toBeLessThan(STOPS_WITHIN_MS);
         expect(await cancelledModelCalls()).toBe(cancelled + (kind === "silent" ? 1 : 0));
         expect(texts).toEqual([]);
         expect(rest.at(-1)).toEqual({ type: "stopped" });

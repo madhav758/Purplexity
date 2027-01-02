@@ -134,7 +134,8 @@ export async function askQuestion({ token, query, conversationId, questionId, on
     return failed(CONNECTION_LOST);
 }
 
-// Resolves to whether the answer was still running, and is now stopping. askQuestion() then ends by itself.
+// Resolves to whether the answer was still running. If so, askQuestion() ends soon, as stopped, or as completed
+// when the answer was already being saved.
 export async function requestStop({ token, conversationId, questionId }: {
     token: string;
     conversationId: string;

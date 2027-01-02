@@ -177,7 +177,8 @@ function Conversations() {
     const { questionsLeft, noneLeft, recheck } = useQuestionsLeft();
     const isAnswering = turns.some(t => t.state.status === "answering");
     const hasLeft = useRef(false);
-    const answeringId = useRef<string | null>(null);
+    // A new object for every attempt: a retry has the same id, but must not be stopped by an earlier click.
+    const attempt = useRef<{ id: string } | null>(null);
     const [isStopping, setIsStopping] = useState(false);
 
     useEffect(() => {
@@ -197,7 +198,7 @@ function Conversations() {
     // Asks a new question, or asks again when a turn with this id is already shown.
     async function answerTurn(id: string, question: string) {
         const turn = newTurn(id, question);
-        answeringId.current = id;
+        attempt.current = { id };
         setIsStopping(false);
         setTurns(prev => prev.some(t => t.id === id) ? prev.map(t => t.id === id ? turn : t) : [...prev, turn]);
 
@@ -216,19 +217,19 @@ function Conversations() {
     }
 
     function endTurn(id: string, result: Partial<Turn>) {
-        answeringId.current = null;
+        attempt.current = null;
         updateTurn(id, result);
     }
 
     // The answer ends through askQuestion(), once the backend has saved what arrived.
     async function stopAnswering() {
-        const id = answeringId.current;
-        if (!id) return;
+        const stopping = attempt.current;
+        if (!stopping) return;
         setIsStopping(true);
         const { data: { session } } = await Supabase.auth.getSession();
         if (!session) return setIsStopping(false);
         // The question itself can still be on its way to the backend, so ask until the answer ends.
-        while (answeringId.current === id && !(await requestStop({ token: session.access_token, conversationId, questionId: id }))) {
+        while (attempt.current === stopping && !(await requestStop({ token: session.access_token, conversationId, questionId: stopping.id }))) {
             await new Promise(resolve => setTimeout(resolve, 1000));
         }
     }
