@@ -60,7 +60,9 @@ export function turnsFrom(messages: SavedMessage[]): Turn[] {
 export const SIGNED_OUT = "We could not confirm that you are signed in. Sign in again, then retry.";
 const CONNECTION_LOST = "The connection was lost. Check your internet connection and try again.";
 const NOT_REACHED = "We could not reach the server. Wait a minute, then try again.";
-const REQUEST_REFUSED = "Something went wrong. Please try again.";
+export const REQUEST_REFUSED = "Something went wrong. Please try again.";
+
+export const unreachedMessage = () => navigator.onLine ? NOT_REACHED : CONNECTION_LOST;
 
 const SILENCE_MS = 30_000; // the backend sends something at least every 10 seconds
 
@@ -101,7 +103,7 @@ export async function askQuestion({ token, query, conversationId, questionId, on
             }, request);
         } catch (error) {
             console.error("Asking failed:", error);
-            return failed(navigator.onLine ? NOT_REACHED : CONNECTION_LOST);
+            return failed(unreachedMessage());
         }
         if (response.status === 403) return failed(SIGNED_OUT);
         if (response.status === 429) return failed(noneLeftMessage(await response.json()));

@@ -31,6 +31,6 @@ Preconditions: signed in as the seeded user, baseline data.
 ## Gotchas
 
 - Plain switching between two saved conversations can pass even when stale state is broken, because saved messages are replaced. The follow-up step is the one that catches it.
-- Always `expect` the new conversation's answer before `gone`. Otherwise an empty, still-loading page passes.
+- Always `expect` the new conversation's answer before `gone`. Otherwise a page that is still loading passes.
 - Switching away does not cancel an answer. It still finishes, is saved, and updates the sidebar of the page you are on.
 - If the answer finishes before you switch, start `verify up` with a larger `STUB_CHUNK_MS`, such as 400.

@@ -38,4 +38,5 @@ Each file has an H1, a one-paragraph description, then exactly four H2s: `Sub-fe
 - [Daily question limit](./daily-limit.md)
 - [Stop an answer](./stop.md)
 - [Sleeping backend](./sleeping-backend.md)
+- [Open a conversation](./open-conversation.md)
 - [Switch conversations](./switch-conversations.md)
