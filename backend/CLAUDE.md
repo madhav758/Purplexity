@@ -69,6 +69,8 @@ The system prompt (`prompt.ts`) instructs the model to emit a structured envelop
 
 Sources are saved in `Message.sources`, with their answer. It is empty when the search failed or found no web pages, and for answers saved before it existed.
 
+A stopped answer has no `<FOLLOW_UPS>`, and is empty if no text had arrived.
+
 `parseAnswer` in `answer.ts` is the only code that reads these tags. `GET /conversation/:conversationId` uses it too, so clients get clean `content` and a `followUps` list on Assistant messages. A failed one also has `error`, the sentence to show.
 
 Read messages in `id` order. The two rows of one save can share a `createdAt`.

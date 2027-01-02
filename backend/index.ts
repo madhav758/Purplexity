@@ -96,7 +96,7 @@ app.post(["/purplexity_ask", "/purplexity_ask/follow_up"], middleware, async (re
     const messages = conversation?.messages ?? [];
 
     // The browser can lose the connection after the answer was saved, and then ask again.
-    const saved = messages.find((m) => m.questionId === questionId && m.role === "Assistant" && m.status !== "Failed");
+    const saved = messages.find((m) => m.questionId === questionId && m.role === "Assistant" && isKept(m.status));
     if (saved) return sendEvents(res, replay(saved));
 
     const key = { userId, conversationId, questionId };
@@ -126,7 +126,7 @@ app.post(["/purplexity_ask", "/purplexity_ask/follow_up"], middleware, async (re
 const runningAnswers = new Map<string, AbortController>();
 const runningId = ({ userId, conversationId, questionId }: QuestionKey) => JSON.stringify([userId, conversationId, questionId]);
 
-// `stopped` is false when no such answer is running: it has finished, or its question has not arrived yet.
+// `stopped` means the stop was passed on. An answer that is already being saved still completes. It is false when no such answer is running: it has finished, or its question has not arrived yet.
 app.post("/purplexity_ask/stop", middleware, (req, res) => {
     const { conversationId, questionId } = req.body ?? {};
     if (typeof conversationId !== "string" || typeof questionId !== "string") {
@@ -151,6 +151,9 @@ async function* answerToSameQuestion(key: QuestionKey): AsyncGenerator<AnswerEve
     yield { type: "error", message: ANSWER_FAILED };
 }
 
+// Whether an answer stays as it is and counts. A failed one is replaced when its question is asked again.
+const isKept = (status: MessageStatus) => status !== "Failed";
+
 // The questions before this one that were answered, each followed by its answer.
 function answeredBefore(messages: Message[], questionId: string): Message[] {
     const asked = messages.findIndex((m) => m.questionId === questionId);
@@ -161,7 +164,7 @@ function answeredBefore(messages: Message[], questionId: string): Message[] {
         const reply = question.questionId
             ? messages.find((m) => m.questionId === question.questionId && m.role === "Assistant")
             : earlier[i + 1];
-        const answered = reply?.role === "Assistant" && reply.status !== "Failed" && reply.content.trim();
+        const answered = reply?.role === "Assistant" && isKept(reply.status) && reply.content.trim();
         return answered ? [question, reply] : [];
     });
 }
@@ -201,7 +204,7 @@ async function saveTurn({ key, askedAt, query, content, sources, status }: {
             where: { conversationId, questionId, role: "Assistant", status: "Failed" },
             data: { content, sources, status },
         });
-        await settleQuestion(tx, key, askedAt, status !== "Failed");
+        await settleQuestion(tx, key, askedAt, isKept(status));
     });
 }
 

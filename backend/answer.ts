@@ -48,18 +48,16 @@ function withoutPartialTag(text: string) {
 // The events for an answer that is already saved.
 export function replay({ content, sources, status }: Pick<Message, "content" | "sources" | "status">): AnswerEvent[] {
     const { text, followUps } = parseAnswer(content);
-    if (status === "Stopped") {
-        return [{ type: "sources", sources: sources as Source[] }, { type: "text", text }, { type: "stopped" }];
-    }
     return [
         { type: "sources", sources: sources as Source[] },
         { type: "text", text },
-        { type: "followUps", questions: followUps },
-        { type: "done" },
+        ...(status === "Stopped"
+            ? [{ type: "stopped" as const }]
+            : [{ type: "followUps" as const, questions: followUps }, { type: "done" as const }]),
     ];
 }
 
-// Answers a question from a web search. `save` gets the model's output with its tags, even after a failure,
+// Answers a question from a web search. `save` gets the answer with its tags, even when it failed or was stopped,
 // and finishes before "done", "stopped" or "error" is sent. Aborting `stop` ends the work and keeps the text so far.
 export async function* answer({ query, history: earlier, stop, save }: {
     query: string;
@@ -108,8 +106,10 @@ export async function* answer({ query, history: earlier, stop, save }: {
         for await (const part of fullStream) {
             stallTimer.refresh();
             if (part.type === "error") throw part.error; // textStream would hide this
-            if (part.type === "abort") stop.throwIfAborted();
-            if (part.type === "abort") throw new Error(`The model sent nothing for ${STALL_MS} ms`);
+            if (part.type === "abort") {
+                stop.throwIfAborted();
+                throw new Error(`The model sent nothing for ${STALL_MS} ms`);
+            }
             if (part.type !== "text-delta") continue;
             content += part.text;
             const { text } = parseAnswer(cleanCitations(content, sources, false), false);

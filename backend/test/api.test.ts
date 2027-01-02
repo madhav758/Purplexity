@@ -436,17 +436,24 @@ async function stop(token: string, { conversationId, questionId }: { conversatio
 
 const cancelledModelCalls = async () => Number(await (await fetch(`${stub}/cancelled-model-calls`)).text());
 
+// A stop that does nothing would still end when the backend gives up on the silent search or model, after a second.
+const PROMPT_MS = 700;
+
 test("stopping partway ends the model call, keeps the text so far, and counts", async () => {
     const token = await signIn("google");
     const first = newQuestion("a long story");
     const cancelled = await cancelledModelCalls();
     let stopping: Promise<boolean> | undefined;
+    let stoppedAt = 0;
 
     await failNext("stall"); // sends some text, then waits
     const { texts, rest, savedAtDone } = await ask("/purplexity_ask", token, first, (event) => {
-        if (event.text?.includes("here")) stopping = stop(token, first);
+        if (!event.text?.includes("here")) return;
+        stoppedAt = performance.now();
+        stopping = stop(token, first);
     });
 
+    expect(performance.now() - stoppedAt).toBeLessThan(PROMPT_MS);
     expect(await stopping).toBe(true);
     expect(texts.join("")).toBe(`STUB-PARTIAL to "${first.query}", cut off here [1]`);
     expect(rest).toEqual([{ type: "sources", sources: SOURCES }, { type: "stopped" }]);
@@ -475,11 +482,18 @@ for (const { kind, during, followUp } of [
         const token = await signIn("google");
         const question = newQuestion("never mind", followUp ? CONVERSATIONS[1]!.id : undefined);
 
+        const cancelled = await cancelledModelCalls();
+        const searched = Promise.withResolvers<void>();
+
         await failNext(kind);
-        const asking = ask("/purplexity_ask", token, question);
+        const asking = ask("/purplexity_ask", token, question, (event) => { if (event.type === "sources") searched.resolve(); });
+        if (during === "the model's first words") await searched.promise;
         while (!(await stop(token, question))) await Bun.sleep(20);
+        const stoppedAt = performance.now();
         const { texts, rest, savedAtDone } = await asking;
 
+        expect(performance.now() - stoppedAt).toBeLessThan(PROMPT_MS);
+        expect(await cancelledModelCalls()).toBe(cancelled + (kind === "silent" ? 1 : 0));
         expect(texts).toEqual([]);
         expect(rest.at(-1)).toEqual({ type: "stopped" });
         expect(savedAtDone.slice(-2)).toMatchObject([
