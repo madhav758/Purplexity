@@ -28,7 +28,7 @@ const modelRequests = [];
 let cancelledModelCalls = 0;
 
 // Set by POST /fail-next. Only the next call that matches misbehaves.
-const FAIL_KINDS = ["search", "silent-search", "model", "silent", "midway", "stall"];
+const FAIL_KINDS = ["search", "silent-search", "model", "silent", "midway", "stall", "logout", "silent-logout"];
 let failNext = null;
 const takeFailure = (...kinds) => {
   if (!kinds.includes(failNext)) return null;
@@ -79,9 +79,15 @@ http.createServer(async (req, res) => {
       const u = tokens.get((req.headers.authorization ?? "").replace(/^Bearer /, ""));
       return u ? json(200, userJson(u)) : json(403, { code: 403, error_code: "bad_jwt", msg: "invalid JWT" });
     }
-    case "/auth/v1/logout":
-      tokens.delete((req.headers.authorization ?? "").replace(/^Bearer /, ""));
+    case "/auth/v1/logout": {
+      if (takeFailure("silent-logout")) return; // never answers
+      if (takeFailure("logout")) return json(500, { code: 500, msg: "stub: sign-out is down" });
+      const token = (req.headers.authorization ?? "").replace(/^Bearer /, ""), u = tokens.get(token);
+      tokens.delete(token);
+      // "global" ends the user's sessions on every device.
+      if (url.searchParams.get("scope") === "global") for (const sessions of [tokens, refresh]) for (const [key, owner] of sessions) if (owner === u) sessions.delete(key);
       res.writeHead(204, cors); return res.end();
+    }
 
     // --- Tavily ---
     case "/search":

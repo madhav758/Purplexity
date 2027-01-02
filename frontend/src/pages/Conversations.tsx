@@ -2,6 +2,7 @@
 import { createClient } from '@/lib/supabase/client';
 import { askQuestion, requestStop, CONVERSATION_SAVED, newTurn, SIGNED_OUT, turnsFrom, type Source, type Turn } from '@/lib/answer';
 import { callBackend } from '@/lib/backend';
+import { signOut } from '@/lib/session';
 import { useQuestionsLeft } from '@/lib/questionsLeft';
 import { QuestionsLeftNote } from '@/components/QuestionsLeftNote';
 import { Square } from 'lucide-react';
@@ -290,11 +291,6 @@ function Conversations() {
         answerTurn(crypto.randomUUID(), q);
     }
 
-    async function handleLogout() {
-        await Supabase.auth.signOut();
-        navigate("/auth");
-    }
-
     const initials = userEmail ? userEmail.slice(0, 2).toUpperCase() : "U";
 
     // Simple markdown → JSX renderer (headings, lists and inline styles)
@@ -409,7 +405,7 @@ function Conversations() {
                             {initials}
                         </div>
                         <span className="text-xs truncate flex-1" style={{ color: "hsl(240 5% 60%)" }}>{userEmail || "Guest"}</span>
-                        <button id="btn-logout" onClick={handleLogout} title="Sign out"
+                        <button id="btn-logout" onClick={signOut} title="Sign out"
                             className="flex items-center justify-center w-7 h-7 rounded-lg transition-all duration-150 cursor-pointer"
                             style={{ color: "hsl(240 5% 45%)" }}
                             onMouseEnter={e => { e.currentTarget.style.background = "rgba(255,255,255,0.07)"; e.currentTarget.style.color = "hsl(0 80% 65%)"; }}

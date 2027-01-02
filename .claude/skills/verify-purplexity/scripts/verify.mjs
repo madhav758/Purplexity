@@ -32,11 +32,13 @@ const HELP = `verify.mjs <command>            (VERIFY_RUN=<name> selects an isol
   opens <sel>            click a link and print the address it opens in a new tab
   text <sel>             print visible text
   url                    print the current URL
+  tab <n>                use tab n from now on, opening it if needed. The first tab is 1
   proof <name>           save evidence/<run>/<name>.png and <name>.aria.txt
   fail <kind>            make the next matching call misbehave: search (search returns an error),
                          silent-search (search never answers), model (error before any text),
                          silent (model never answers), midway (error after some text),
-                         stall (some text, then silence)
+                         stall (some text, then silence), logout (sign-out returns an error),
+                         silent-logout (sign-out never answers)
   sleep <ms>             refuse every backend request for this long, like a sleeping host
   clock <time>           move the backend's clock, e.g. clock 2027-02-01T23:59:00Z. It keeps running from there
   sql <query>            query this run's throwaway database
@@ -177,7 +179,19 @@ async function drive(cmd, a) {
   const st = need();
   const { chromium } = await import("playwright-core");
   const browser = await chromium.connectOverCDP(`http://127.0.0.1:${st.ports.browser}`);
-  const page = browser.contexts()[0].pages()[0];
+  const context = browser.contexts()[0];
+  // Tabs are remembered by the browser's own id for them, because the order of pages() can change.
+  const idOf = async p => (await (await context.newCDPSession(p)).send("Target.getTargetInfo")).targetInfo.targetId;
+  const tabs = st.tabs ?? { ids: [await idOf(context.pages()[0])], current: 0 };
+  if (cmd === "tab") {
+    tabs.current = Number(a[0]) - 1;
+    if (!(tabs.current >= 0 && tabs.current <= tabs.ids.length)) fail(`tab needs a number from 1 to ${tabs.ids.length + 1}`);
+    if (tabs.current === tabs.ids.length) tabs.ids.push(await idOf(await context.newPage()));
+    fs.writeFileSync(STATE, JSON.stringify({ ...st, tabs }, null, 2));
+  }
+  let page;
+  for (const p of context.pages()) if (await idOf(p) === tabs.ids[tabs.current]) page = p;
+  if (!page) fail(`tab ${tabs.current + 1} is closed`);
   page.setDefaultTimeout(10000);
   const loc = () => page.locator(a[0] ?? fail(`${cmd} needs a selector`)).first();
   try {
@@ -198,6 +212,7 @@ async function drive(cmd, a) {
         console.log(request.url()); await popup.close(); return;
       }
       case "url": console.log(page.url()); return;
+      case "tab": await page.bringToFront(); break;
       case "proof": {
         if (!/^[\w-]+$/.test(a[0] ?? "")) fail("proof needs a simple name");
         fs.mkdirSync(EVIDENCE, { recursive: true });
@@ -237,5 +252,5 @@ else if (cmd === "logs") {
   need(); if (!["stubs", "backend", "frontend", "postgres", "browser"].includes(args[0])) fail("logs needs a service name");
   console.log(fs.readFileSync(path.join(DIR, `${args[0]}.log`), "utf8").split("\n").slice(-Number(args[1] ?? 40)).join("\n"));
 }
-else if (["goto", "click", "hover", "fill", "press", "expect", "gone", "opens", "text", "url", "proof"].includes(cmd)) await drive(cmd, args);
+else if (["goto", "click", "hover", "fill", "press", "expect", "gone", "opens", "text", "url", "tab", "proof"].includes(cmd)) await drive(cmd, args);
 else { console.log(HELP); process.exit(cmd ? 1 : 0); }

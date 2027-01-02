@@ -12,6 +12,7 @@ import type { User } from "@supabase/supabase-js";
 import { useNavigate } from "react-router-dom";
 import { CONVERSATION_SAVED } from "@/lib/answer";
 import { callBackend } from "@/lib/backend";
+import { signOut } from "@/lib/session";
 import { useQuestionsLeft } from "@/lib/questionsLeft";
 import { QuestionsLeftNote } from "@/components/QuestionsLeftNote";
 
@@ -192,12 +193,6 @@ function Dashboard() {
 
     }
 
-    async function handleLogout() {
-        await supabase.auth.signOut();
-        setUser(null);
-        navigate("/auth");
-    }
-
     function handleSuggestion(text: string) {
         setQuery(text);
         inputRef.current?.focus();
@@ -339,7 +334,7 @@ function Dashboard() {
                         </span>
                         <button
                             id="btn-logout"
-                            onClick={handleLogout}
+                            onClick={signOut}
                             title="Sign out"
                             className="flex items-center justify-center w-7 h-7 rounded-lg transition-all duration-150 cursor-pointer"
                             style={{ color: "hsl(240 5% 45%)" }}

@@ -24,7 +24,7 @@ verify up                                            # about 15 seconds; prints 
 
 Ports are picked at launch. For a second instance side by side, set `VERIFY_RUN=<name>` on every command. Each run has its own ports, database, browser profile and evidence folder. Do not drive a run you did not start.
 
-`verify up --api` starts only the database, stand-ins and backend. The automated tests use it: run `bun test` in `backend/`.
+`verify up --api` starts only the database, stand-ins and backend. The backend's automated tests use it: run `bun test` in `backend/`. In `frontend/`, `bun test` uses the full `verify up`.
 
 Frontend edits hot reload. Backend edits need `verify down` then `verify up`.
 
@@ -49,6 +49,8 @@ verify expect 'main >> text=BRAVO-ANSWER'
 ```
 
 `opens <selector>` clicks a link and prints the address it opens in a new tab.
+
+`tab <n>` switches to tab n of the same browser, and opens it if needed. Later commands use that tab.
 
 `expect` and `gone` wait, and exit 1 on failure. Use them instead of sleeps. Run `verify` with no arguments for every command.
 
@@ -75,6 +77,8 @@ To make an answer fail, run `verify fail <kind>` just before asking. Only the ne
 - `silent`: the next model call never answers. In a follow-up, that call is the search rewrite.
 - `model`: the next model call is refused before any text. In a follow-up, that call is the search rewrite.
 - `midway`: the model sends some text, then an error.
+- `logout`: signing out returns an error.
+- `silent-logout`: signing out never answers.
 - `stall`: the model sends some text, then nothing. The backend gives up after 30 seconds. Set `ANSWER_STALL_MS` on `verify up` to shorten that.
 
 To act like a host that put the backend to sleep, run `verify sleep <ms>`. Every backend request is refused for that long, and the browser sees a network error.
