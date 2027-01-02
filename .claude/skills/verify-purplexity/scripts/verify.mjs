@@ -34,7 +34,8 @@ const HELP = `verify.mjs <command>            (VERIFY_RUN=<name> selects an isol
   url                    print the current URL
   proof <name>           save evidence/<run>/<name>.png and <name>.aria.txt
   fail <kind>            make the next matching call misbehave: search (search returns an error),
-                         model (error before any text), midway (error after some text),
+                         silent-search (search never answers), model (error before any text),
+                         silent (model never answers), midway (error after some text),
                          stall (some text, then silence)
   sleep <ms>             refuse every backend request for this long, like a sleeping host
   clock <time>           move the backend's clock, e.g. clock 2027-02-01T23:59:00Z. It keeps running from there

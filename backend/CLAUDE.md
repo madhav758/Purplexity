@@ -31,17 +31,21 @@ If a step fails, or nothing arrives for 30 seconds (`ANSWER_STALL_MS`), the ques
 `questionId` names one question and its answer. Asking again with the same id:
 
 - replaces a failed answer in place, without a second copy of the question
-- sends a completed answer again, without a search or model call
+- sends a completed or stopped answer again, without a search or model call
 - waits for an answer that is still running, then sends that one
 
 Each user can ask `QUESTIONS_PER_DAY` questions, set in `questions.ts`. Days start at midnight UTC. Over the limit, the handler answers 429 before any search or model call. `GET /questions_left` returns `left`, `limit` and `resetsAt`, and the 429 body has them too.
 
 - A question counts from when it starts. A row lock on the user stops several sent at once from going over.
-- Completing an answer keeps its `AskedQuestion` row, and failing deletes it, in the transaction that saves the message.
+- Completing or stopping an answer keeps its `AskedQuestion` row, and failing deletes it, in the transaction that saves the message.
 - While an answer runs, its row is held for 30 seconds at a time. After a crash the hold runs out, and the question stops counting.
 - Use `Date.now()` for the limit, not `new Date()`. Tests move only `Date.now()`.
 
-Failed questions are never sent to the model as history.
+Failed questions are never sent to the model as history. Stopped ones are, if any text arrived.
+
+`POST /purplexity_ask/stop` takes `conversationId` and `questionId`, and ends that answer if the same user asked it, unless it is already being saved. It returns `stopped: false` when no such answer is running. Running answers are kept in memory, so this needs a single backend process. Closing the connection does not stop an answer.
+
+Stopping cancels our request, but may not save money. `zdr: true` in `model.ts` leaves only Google and Amazon Bedrock for Claude Sonnet 5.6, and OpenRouter cannot cancel a call on either, so the full answer may still be charged (checked 2027-01-02). We chose privacy over that saving.
 
 `answer()` yields typed events, and the route sends each one as `data: <json>` followed by a blank line:
 
@@ -49,6 +53,7 @@ Failed questions are never sent to the model as history.
 - `sources`: the web pages given to the model, each with `number`, `url` and `title`. Sent before the text, so that citations work while it arrives.
 - `followUps`: suggested questions.
 - `done`: the question and answer are already saved.
+- `stopped`: the user stopped the answer, and the text so far is already saved. It replaces `done`.
 - `error`: a plain sentence for the user. It replaces `done`. The cause is only logged.
 
 A `: ping` comment line is sent every 10 seconds, so the browser can tell a slow answer from a lost connection. The frontend gives up after 30 seconds of silence.
@@ -66,17 +71,19 @@ The system prompt (`prompt.ts`) instructs the model to emit a structured envelop
 
 Sources are saved in `Message.sources`, with their answer. It is empty when the search failed or found no web pages, and for answers saved before it existed.
 
+A stopped answer has no `<FOLLOW_UPS>`, and is empty if no text had arrived.
+
 `parseAnswer` in `answer.ts` is the only code that reads these tags. `GET /conversation/:conversationId` uses it too, so clients get clean `content` and a `followUps` list on Assistant messages. A failed one also has `error`, the sentence to show.
 
 Read messages in `id` order. The two rows of one save can share a `createdAt`.
 
 ## Database (Prisma + Postgres)
 
-- Schema: `prisma/schema.prisma`. Models: `User` → `Conversation` → `Message`, and `User` → `AskedQuestion`. Enums `MessageRole` (User/Assistant), `MessageStatus` (Completed/Failed) and `AuthProvider` (Github/Google).
+- Schema: `prisma/schema.prisma`. Models: `User` → `Conversation` → `Message`, and `User` → `AskedQuestion`. Enums `MessageRole` (User/Assistant), `MessageStatus` (Completed/Failed/Stopped) and `AuthProvider` (Github/Google).
 - Generated client output is `./generated/prisma` (not the default `node_modules/.prisma`), and is configured with `runtime = "bun"` + `engineType = "client"` — meaning it uses Prisma's driver-adapter mode, not the binary query engine.
 - The Postgres connection goes through `@prisma/adapter-pg` (`PrismaPg`) in `db.ts`, wired into `PrismaClient({ adapter })`. Import the client from `./db` (which imports from `./generated/prisma/client`), not directly from `@prisma/client`.
 - After editing `schema.prisma`, regenerate with `bun --bun run prisma generate` so `generated/prisma` stays in sync.
-- Apply new migrations with `bun --bun run prisma migrate deploy` before deploying a backend that needs them, and deploy the backend before the frontend. `20270101120000_add_message_status`, `20270101180000_add_asked_question` and `20270102120000_add_message_sources` only add to existing data, so the previous backend keeps working after them.
+- Apply new migrations with `bun --bun run prisma migrate deploy` before deploying a backend that needs them, and deploy the backend before the frontend. `20270101120000_add_message_status`, `20270101180000_add_asked_question` and `20270102120000_add_message_sources` only add to existing data, so the previous backend keeps working after them. `20270102150000_add_stopped_status` does too, but a backend from before it cannot read a conversation once it holds a stopped answer. Do not roll back past it without changing those rows to `Failed`.
 - Every table needs `ENABLE ROW LEVEL SECURITY` in the migration that creates it. Supabase's public key is in the frontend bundle, and can otherwise read and change the table. Add no policies: the backend owns the tables and is not affected. An API test checks every table.
 - `Message.status` matters only on Assistant messages. Messages saved before `questionId` existed have none, and are paired by position.
 

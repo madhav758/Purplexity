@@ -69,10 +69,10 @@ export function holdQuestion(key: QuestionKey, askedAt: Date): () => void {
     return () => clearInterval(timer);
 }
 
-// A completed answer counts for good. A failed one does not count.
+// A completed or stopped answer counts for good. A failed one does not count.
 // Call it in the transaction that saves the answer, so that the two always agree.
-export async function settleQuestion(tx: Database, key: QuestionKey, askedAt: Date, completed: boolean) {
-    if (completed) {
+export async function settleQuestion(tx: Database, key: QuestionKey, askedAt: Date, counts: boolean) {
+    if (counts) {
         await tx.askedQuestion.upsert({
             where: { userId_conversationId_questionId: key },
             create: { ...key, askedAt, heldUntil: null },

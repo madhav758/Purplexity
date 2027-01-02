@@ -8,7 +8,9 @@ import { CONVERSATIONS } from "../../.claude/skills/verify-purplexity/scripts/fi
 
 const verify = join(import.meta.dir, "../../.claude/skills/verify-purplexity/scripts/verify.mjs");
 const run = `api-test-${process.pid}`;
-const env = { ...process.env, VERIFY_RUN: run, STUB_CHUNK_MS: "1", ANSWER_STALL_MS: "1000" };
+// How long the backend waits for a silent search or model.
+const STALL_MS = 1000;
+const env = { ...process.env, VERIFY_RUN: run, STUB_CHUNK_MS: "1", ANSWER_STALL_MS: String(STALL_MS) };
 let api: string;
 let stub: string;
 const SKY = CONVERSATIONS[0]!.id; // seeded, owned by the Google user
@@ -60,7 +62,7 @@ async function messagesIn(conversationId: string, token: string) {
 
 type Event = { type: string; text?: string; sources?: Source[]; questions?: string[]; message?: string };
 
-async function ask(path: string, token: string, body: { query: string; conversationId: string; questionId?: string }) {
+async function ask(path: string, token: string, body: { query: string; conversationId: string; questionId?: string }, onEvent?: (event: Event) => unknown) {
     const response = await post(path, token, body);
     expect(response.status).toBe(200);
     const events: Event[] = [];
@@ -74,7 +76,8 @@ async function ask(path: string, token: string, body: { query: string; conversat
         for (const part of parts) {
             const event = JSON.parse(part.replace(/^data: /, "")) as Event;
             events.push(event);
-            if (event.type === "done") savedAtDone = await messagesIn(body.conversationId, token);
+            await onEvent?.(event);
+            if (event.type === "done" || event.type === "stopped") savedAtDone = await messagesIn(body.conversationId, token);
         }
     }
     const texts = events.filter((e) => e.type === "text").map((e) => e.text!);
@@ -425,6 +428,126 @@ test("a question cut off by a crash stops counting and can be asked again", asyn
     expect((await questionsLeft(token)).left).toBe(5);
     expect((await ask("/purplexity_ask", token, body)).rest).toEqual(aroundText(body.query));
     expect((await questionsLeft(token)).left).toBe(4);
+});
+
+async function stop(token: string, { conversationId, questionId }: { conversationId: string; questionId: string }) {
+    const response = await post("/purplexity_ask/stop", token, { conversationId, questionId });
+    expect(response.status).toBe(200);
+    return ((await response.json()) as { stopped: boolean }).stopped;
+}
+
+const cancelledModelCalls = async () => Number(await (await fetch(`${stub}/cancelled-model-calls`)).text());
+
+// A stop that does nothing would still end when the backend gives up on the silent search or model, so a real one must be faster.
+const STOPS_WITHIN_MS = STALL_MS * 0.7;
+
+test("stopping partway ends the model call, keeps the text so far, and counts", async () => {
+    const token = await signIn("google");
+    const first = newQuestion("a long story");
+    const cancelled = await cancelledModelCalls();
+    let stopping: Promise<boolean> | undefined;
+    let stoppedAt = 0;
+
+    await failNext("stall"); // sends some text, then waits
+    const { texts, rest, savedAtDone } = await ask("/purplexity_ask", token, first, (event) => {
+        if (!event.text?.includes("here")) return;
+        stoppedAt = performance.now();
+        stopping = stop(token, first);
+    });
+
+    expect(performance.now() - stoppedAt).toBeLessThan(STOPS_WITHIN_MS);
+    expect(await stopping).toBe(true);
+    expect(texts.join("")).toBe(`STUB-PARTIAL to "${first.query}", cut off here [1]`);
+    expect(rest).toEqual([{ type: "sources", sources: SOURCES }, { type: "stopped" }]);
+    expect(await cancelledModelCalls()).toBe(cancelled + 1);
+    expect(savedAtDone).toMatchObject([
+        { role: "User", content: first.query },
+        { role: "Assistant", content: texts.join(""), status: "Stopped", sources: SOURCES, followUps: [] },
+    ]);
+    expect(savedAtDone[1]).not.toHaveProperty("error");
+    expect((await questionsLeft(token)).left).toBe(4);
+
+    // Sending it again gives the same stopped answer, and a follow-up knows what it said.
+    const callsBefore = (await modelRequests()).length;
+    expect((await ask("/purplexity_ask", token, first)).events).toEqual([rest[0]!, { type: "text", text: texts.join("") }, { type: "stopped" }]);
+    expect((await modelRequests()).length).toBe(callsBefore);
+    expect((await ask("/purplexity_ask", token, newQuestion("go on", first.conversationId))).texts.join("")).toBe(answerTo("go on", 3));
+    expect((await questionsLeft(token)).left).toBe(3);
+});
+
+for (const { kind, during, followUp, afterSearch } of [
+    { kind: "silent-search", during: "the search", followUp: false, afterSearch: false },
+    { kind: "silent", during: "the model's first words", followUp: false, afterSearch: true },
+    { kind: "silent", during: "the search rewrite of a follow-up", followUp: true, afterSearch: false },
+]) {
+    test(`stopping during ${during} leaves the conversation usable`, async () => {
+        const token = await signIn("google");
+        const question = newQuestion("never mind", followUp ? CONVERSATIONS[1]!.id : undefined);
+
+        const cancelled = await cancelledModelCalls();
+        const searched = Promise.withResolvers<void>();
+
+        await failNext(kind);
+        const asking = ask("/purplexity_ask", token, question, (event) => { if (event.type === "sources") searched.resolve(); });
+        if (afterSearch) await searched.promise;
+        while (!(await stop(token, question))) await Bun.sleep(20);
+        const stoppedAt = performance.now();
+        const { texts, rest, savedAtDone } = await asking;
+
+        expect(performance.now() - stoppedAt).toBeLessThan(STOPS_WITHIN_MS);
+        expect(await cancelledModelCalls()).toBe(cancelled + (kind === "silent" ? 1 : 0));
+        expect(texts).toEqual([]);
+        expect(rest.at(-1)).toEqual({ type: "stopped" });
+        expect(savedAtDone.slice(-2)).toMatchObject([
+            { role: "User", content: question.query },
+            { role: "Assistant", content: "", status: "Stopped" },
+        ]);
+        const { rest: next } = await ask("/purplexity_ask", token, newQuestion("something else", question.conversationId));
+        expect(next.at(-1)).toEqual({ type: "done" });
+    });
+}
+
+test("only the user who asked can stop an answer", async () => {
+    const token = await signIn("google");
+    const intruder = await signIn("github");
+    const question = newQuestion("mine");
+    let stopping: Promise<boolean> | undefined;
+
+    await failNext("stall");
+    const { rest } = await ask("/purplexity_ask", token, question, (event) => {
+        if (event.type === "sources") stopping = stop(intruder, question);
+    });
+
+    expect(await stopping).toBe(false);
+    expect(rest.at(-1)!.type).toBe("error"); // it ran until the backend gave up on the stalled model
+});
+
+test("stopping an answer that has finished changes nothing", async () => {
+    const token = await signIn("google");
+    const question = newQuestion("quick one");
+    const { savedAtDone } = await ask("/purplexity_ask", token, question);
+
+    expect(await stop(token, question)).toBe(false);
+
+    expect(await messagesIn(question.conversationId, token)).toEqual(savedAtDone);
+    expect((await post("/purplexity_ask/stop", token, { conversationId: 1 })).status).toBe(400);
+});
+
+test("an answer finishes and is saved when the tab is closed", async () => {
+    const token = await signIn("google");
+    const question = newQuestion("leaving now");
+    const tab = new AbortController();
+    const response = await fetch(`${api}/purplexity_ask`, {
+        method: "POST", signal: tab.signal,
+        headers: { Authorization: token, "Content-Type": "application/json" }, body: JSON.stringify(question),
+    });
+    await response.body!.getReader().read();
+    tab.abort();
+    expect(await messagesIn(question.conversationId, token)).toEqual([]); // still running
+
+    let messages: Message[] = [];
+    while (!messages.length) messages = await messagesIn(question.conversationId, token);
+    expect(messages[1]).toMatchObject({ content: answerTo(question.query, 1), status: "Completed", sources: SOURCES });
 });
 
 test("a question, conversation id or question id that is not a string is refused", async () => {

@@ -25,9 +25,10 @@ function session(u) {
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 const usage = { prompt_tokens: 1, completion_tokens: 1, total_tokens: 2 };
 const modelRequests = [];
+let cancelledModelCalls = 0;
 
 // Set by POST /fail-next. Only the next call that matches misbehaves.
-const FAIL_KINDS = ["search", "model", "midway", "stall"];
+const FAIL_KINDS = ["search", "silent-search", "model", "silent", "midway", "stall"];
 let failNext = null;
 const takeFailure = (...kinds) => {
   if (!kinds.includes(failNext)) return null;
@@ -84,6 +85,7 @@ http.createServer(async (req, res) => {
 
     // --- Tavily ---
     case "/search":
+      if (takeFailure("silent-search")) return; // never answers
       if (takeFailure("search")) return json(500, { detail: { error: "stub: search is down" } });
       return json(200, {
         query: body.query, answer: null, images: [], response_time: 0.01, request_id: randomUUID(),
@@ -96,9 +98,11 @@ http.createServer(async (req, res) => {
     // --- OpenRouter ---
     case "/api/v1/chat/completions": {
       modelRequests.push(body);
+      res.on("close", () => { if (!res.writableEnded) { cancelledModelCalls++; console.log("model call cancelled"); } });
       const text = m => typeof m.content === "string" ? m.content : m.content.map(p => p.text ?? "").join("");
       const query = text(body.messages.filter(m => m.role === "user").at(-1)).split("##USER_QUERY").at(-1).trim();
       if (takeFailure("model")) return json(402, { error: { code: 402, message: "stub: insufficient credits" } });
+      if (takeFailure("silent")) return; // never answers
       const turns = body.messages.filter(m => m.role !== "system").length;
       const base = { id: `gen-${randomUUID()}`, created: Math.floor(Date.now() / 1000), model: body.model, provider: "Stub" };
       if (!body.stream)
@@ -110,6 +114,7 @@ http.createServer(async (req, res) => {
       for (const content of answer.match(/[\s\S]{1,12}/g)) {
         chunk({ choices: [{ index: 0, delta: { role: "assistant", content }, finish_reason: null }] });
         await sleep(CHUNK_MS);
+        if (res.destroyed) return;
       }
       if (failure === "stall") return; // the connection stays open and silent
       if (failure === "midway") {
@@ -127,6 +132,8 @@ http.createServer(async (req, res) => {
       return json(200, { ok: true });
     // Every request the backend sent to OpenRouter.
     case "/model-requests": return json(200, modelRequests);
+    // How many model calls the backend gave up on before they finished.
+    case "/cancelled-model-calls": return json(200, cancelledModelCalls);
   }
   console.log(`UNHANDLED ${req.method} ${url.pathname}`);
   json(501, { error: `stub has no handler for ${url.pathname}` });

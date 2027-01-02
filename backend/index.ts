@@ -96,7 +96,7 @@ app.post(["/purplexity_ask", "/purplexity_ask/follow_up"], middleware, async (re
     const messages = conversation?.messages ?? [];
 
     // The browser can lose the connection after the answer was saved, and then ask again.
-    const saved = messages.find((m) => m.questionId === questionId && m.role === "Assistant" && m.status === "Completed");
+    const saved = messages.find((m) => m.questionId === questionId && m.role === "Assistant" && isFinal(m.status));
     if (saved) return sendEvents(res, replay(saved));
 
     const key = { userId, conversationId, questionId };
@@ -107,15 +107,35 @@ app.post(["/purplexity_ask", "/purplexity_ask/follow_up"], middleware, async (re
     if (started.status === "taken") return sendEvents(res, answerToSameQuestion(key));
 
     const stopHolding = holdQuestion(key, started.askedAt);
+    const stop = new AbortController();
+    runningAnswers.set(runningId(key), stop);
     try {
         await sendEvents(res, answer({
             query,
             history: answeredBefore(messages, questionId),
+            stop: stop.signal,
             save: (result) => saveTurn({ key, askedAt: started.askedAt, query, ...result }),
         }));
     } finally {
         stopHolding();
+        if (runningAnswers.get(runningId(key)) === stop) runningAnswers.delete(runningId(key));
     }
+});
+
+// The answers this process is writing. The id includes the user, so nobody can stop someone else's.
+const runningAnswers = new Map<string, AbortController>();
+const runningId = ({ userId, conversationId, questionId }: QuestionKey) => JSON.stringify([userId, conversationId, questionId]);
+
+// `stopped` is false when no such answer is running: it has finished, or its question has not arrived yet.
+// When it is true, an answer that was already being saved still completes.
+app.post("/purplexity_ask/stop", middleware, (req, res) => {
+    const { conversationId, questionId } = req.body ?? {};
+    if (typeof conversationId !== "string" || typeof questionId !== "string") {
+        return res.status(400).json({ error: "conversationId and questionId must be strings" });
+    }
+    const running = runningAnswers.get(runningId({ userId: req.userId, conversationId, questionId }));
+    running?.abort();
+    res.json({ stopped: running !== undefined });
 });
 
 // For a question sent again while it is still being answered: waits for that answer instead of writing another.
@@ -132,6 +152,9 @@ async function* answerToSameQuestion(key: QuestionKey): AsyncGenerator<AnswerEve
     yield { type: "error", message: ANSWER_FAILED };
 }
 
+// Whether an answer stays as it is and counts. A failed one is replaced when its question is asked again.
+const isFinal = (status: MessageStatus) => status !== "Failed";
+
 // The questions before this one that were answered, each followed by its answer.
 function answeredBefore(messages: Message[], questionId: string): Message[] {
     const asked = messages.findIndex((m) => m.questionId === questionId);
@@ -142,7 +165,7 @@ function answeredBefore(messages: Message[], questionId: string): Message[] {
         const reply = question.questionId
             ? messages.find((m) => m.questionId === question.questionId && m.role === "Assistant")
             : earlier[i + 1];
-        const answered = reply?.role === "Assistant" && reply.status === "Completed" && reply.content.trim();
+        const answered = reply?.role === "Assistant" && isFinal(reply.status) && reply.content.trim();
         return answered ? [question, reply] : [];
     });
 }
@@ -161,7 +184,7 @@ async function sendEvents(res: express.Response, events: Iterable<AnswerEvent> |
     res.end();
 }
 
-// Safe to repeat: replaces a failed answer in place, and never changes a completed one.
+// Safe to repeat: replaces a failed answer in place, and never changes a completed or stopped one.
 async function saveTurn({ key, askedAt, query, content, sources, status }: {
     key: QuestionKey; askedAt: Date; query: string; content: string; sources: Source[]; status: MessageStatus;
 }) {
@@ -182,7 +205,7 @@ async function saveTurn({ key, askedAt, query, content, sources, status }: {
             where: { conversationId, questionId, role: "Assistant", status: "Failed" },
             data: { content, sources, status },
         });
-        await settleQuestion(tx, key, askedAt, status === "Completed");
+        await settleQuestion(tx, key, askedAt, isFinal(status));
     });
 }
 
