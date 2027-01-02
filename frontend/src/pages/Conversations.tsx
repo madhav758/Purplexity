@@ -170,8 +170,8 @@ type Unloaded = { status: "loading" } | Exclude<LoadedConversation, { status: "l
 
 function WhyBlank({ conversation, onRetry, onNew }: { conversation: Unloaded; onRetry: () => void; onNew: () => void }) {
     const retry = <button id="btn-retry-conversation" onClick={onRetry} className={ACTION_CLASS} style={ACTION_STYLE}>Retry</button>;
-    const belowWakingNotice = "mt-12";
-    const row = `${belowWakingNotice} flex flex-wrap items-center gap-3 text-sm leading-relaxed`;
+    // The margin keeps it clear of the "Waking up the server" notice.
+    const row = "mt-12 flex flex-wrap items-center gap-3 text-sm leading-relaxed";
     const color = "hsl(0 0% 88%)";
     switch (conversation.status) {
         case "loading": return (
@@ -318,7 +318,7 @@ function Conversations() {
     }, [lastTurn]);
 
     function askFollowUp(q: string) {
-        if (!isLoaded || !q.trim() || noneLeft) return;
+        if (!q.trim() || noneLeft) return;
         setFollowUpInput("");
         answerTurn(crypto.randomUUID(), q);
     }
@@ -615,7 +615,7 @@ function Conversations() {
                             ) : (
                                 <button
                                     id="btn-followup-submit"
-                                    disabled={!isLoaded || !followUpInput.trim() || noneLeft}
+                                    disabled={!followUpInput.trim() || noneLeft}
                                     onClick={() => askFollowUp(followUpInput)}
                                     className="absolute right-3 flex items-center justify-center w-9 h-9 rounded-xl transition-all duration-200 cursor-pointer disabled:opacity-30 disabled:cursor-not-allowed"
                                     style={{
